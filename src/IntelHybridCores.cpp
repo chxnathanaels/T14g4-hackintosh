@@ -31,7 +31,7 @@
 //  Stats: smt prim = foreground→P-primary, sec-free = →P-secondary (sibling idle), sec-cont = →P-secondary (contended).
 //
 //  Boot-args: -hcoff (plugin off), -hcschedoff (no scheduler hooks), -hcperfoff (no hw.perflevel / labels),
-//  -hcsmtoff (no SMT-aware foreground scheduling on P-cores with HyperThreading).
+//  -hcsmtoff (no SMT-aware foreground scheduling on P-cores with HyperThreading), -hcupoff (no E->P up-migration).
 //  hcpower=bat,ac (e.g. hcpower=4,2): auto-switch mode by power source (battery→4, AC→2).
 //  sysctl: debug.hc_mode, debug.hc_stat, debug.hc_perf (0 off, 1 all, 2 not machdep.cpu totals, 3 not hw.physicalcpu; boot-arg hcperf=N), debug.hc_smt (1/0),
 //  debug.hc_power ("bat,ac" to enable, "0" to disable), debug.hc_log.
@@ -81,6 +81,8 @@ static volatile int gMode = 2;
 static uint64_t gPMask = 0, gEMask = 0;
 static uint32_t gState = 0;     // 1 ok, 2 symbols, 3 kernel layout differs, 4 not hybrid / CPU types, 5 route, 6 E not primary
 static bool gStrictOk = false;
+static bool gUpOn = true;        // up-migration of CPU-bound foreground threads from E to an idle P core (-hcupoff)
+static uint64_t gUp = 0;
 static uint64_t gSt[9] {};      // bg E/P, fg P/E, utility E/P, strict: refused/moved/swapped
 static uint64_t gSmtSt[3] {};   // fg: P-prim, P-sec (free sibling), P-sec (contended)
 static uint64_t gPPrimMask = 0, gPSecMask = 0;
@@ -212,8 +214,36 @@ static void *ctHook(void *processor, int priority, void *prev, int reason) {
 	}
 	return FunctionCast(ctHook, gCtOrg)(processor, priority, prev, reason);
 }
+// An idle physical P core: primary idle and, with HyperThreading, its secondary idle too (no HT contention).
+static bool idlePCore() {
+	if (!gSmtAware) {
+		for (uint64_t m = gPMask; m; m &= m - 1) { void *p = gProcArray[__builtin_ctzll(m)]; if (p && fld<int>(p, kProcState) == 4) return true; }
+		return false;
+	}
+	for (uint64_t m = gPPrimMask; m; m &= m - 1) {
+		const uint32_t pr = (uint32_t)__builtin_ctzll(m);
+		void *pp = gProcArray[pr];
+		if (!pp || fld<int>(pp, kProcState) != 4) continue;
+		bool sibIdle = true;
+		for (uint64_t k = gPSecMask; k; k &= k - 1) {
+			const uint32_t sc = (uint32_t)__builtin_ctzll(k);
+			if (gSib[sc] != pr) continue;
+			void *sp = gProcArray[sc];
+			if (sp && fld<int>(sp, kProcState) != 4) sibIdle = false;
+		}
+		if (sibIdle) return true;
+	}
+	return false;
+}
 static bool avHook(void *processor, void *thread, int reason) {   // sched_dualq_thread_avoid_processor
 	if (FunctionCast(avHook, gAvOrg)(processor, thread, reason)) return true;
+	// Up-migration (like Linux's misfit / asym-packing active balance): the kernel never re-places a thread that keeps
+	// running, so a CPU-bound foreground thread that started on an E core stays there. csw_check and thread_select ask
+	// this function at every quantum; returning true preempts it and choose_processor (hooked) puts it on the idle P core.
+	if (gUpOn && gMode >= 2 && !isPCpu(processor) && fld<int16_t>(thread, kSchedPriOff) > 0 && fld<int16_t>(thread, kSchedPriOff) < kRtPri && !fld<void *>(thread, kThBoundProc)) {
+		const uint32_t id = fld<uint32_t>(processor, kCpuIdOff);
+		if (id < 64 && ((gEMask >> id) & 1) && hcClass(gQos(thread, kQosPolicy), gMode) == 2 && idlePCore()) { gUp++; return true; }
+	}
 	if (gMode < 2 || !isPCpu(processor) || fld<void *>(thread, kThBoundProc) == processor || !strictBg(thread)) return false;
 	if (gMode >= 4) { gSt[7]++; return true; }
 	for (uint64_t m = gEMask; m; m &= m - 1) {   // modes 2/3: only when an E-core is idle
@@ -281,10 +311,10 @@ static int modeSysctl SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_debug, OID_AUTO, hc_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, modeSysctl, "I", "");
 static int statSysctl SYSCTL_HANDLER_ARGS {
-	char s[384];
-	snprintf(s, sizeof(s), "state %u%s%s mode %d%s P 0x%llx E 0x%llx | bg E/P %llu/%llu | fg P/E %llu/%llu | utility E/P %llu/%llu | strict refused %llu moved %llu swapped %llu | smt prim %llu sec-free %llu sec-cont %llu",
+	char s[448];
+	snprintf(s, sizeof(s), "state %u%s%s mode %d%s P 0x%llx E 0x%llx | bg E/P %llu/%llu | fg P/E %llu/%llu | utility E/P %llu/%llu | strict refused %llu moved %llu swapped %llu | up %llu | smt prim %llu sec-free %llu sec-cont %llu",
 	         gState, gStrictOk ? " strict-ok" : "", gSmtAware ? (gSmtOn ? " smt" : " smt-off") : "",
-	         gMode, gPowerAuto ? " auto" : "", gPMask, gEMask, gSt[0], gSt[1], gSt[2], gSt[3], gSt[4], gSt[5], gSt[6], gSt[7], gSt[8], gSmtSt[0], gSmtSt[1], gSmtSt[2]);
+	         gMode, gPowerAuto ? " auto" : "", gPMask, gEMask, gSt[0], gSt[1], gSt[2], gSt[3], gSt[4], gSt[5], gSt[6], gSt[7], gSt[8], gUp, gSmtSt[0], gSmtSt[1], gSmtSt[2]);
 	return sysctl_handle_string(oidp, s, 0, req);
 }
 SYSCTL_PROC(_debug, OID_AUTO, hc_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, statSysctl, "A", "");
@@ -529,12 +559,13 @@ static void schedInstall(KernelPatcher &patcher, mach_vm_address_t fn) {
 		}
 	} else patcher.clearError();
 	if (!gStrictOk) hcLog("scheduler: strict mode unavailable (table/signature/route)");
+	if (checkKernelArgument("-hcupoff")) gUpOn = false;
 	int m = 2;
 	if (PE_parse_boot_argn("hcmode", &m, sizeof(m))) gMode = m < 0 ? 0 : m > 4 ? 4 : m;
 	if (gMode == 4 && !gStrictOk) gMode = 3;
 	gState = 1;
 	if (gSmtAware) sysctl_register_oid(&sysctl__debug_hc_smt);
-	hcLog("scheduler: hooked, mode %d%s%s", gMode, gStrictOk ? ", strict available" : "", gSmtAware ? ", SMT aware" : "");
+	hcLog("scheduler: hooked, mode %d%s%s%s", gMode, gStrictOk ? ", strict available" : "", gSmtAware ? ", SMT aware" : "", gStrictOk && gUpOn ? ", up-migration" : "");
 }
 
 static void hcInstall(KernelPatcher &patcher) {
