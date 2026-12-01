@@ -7,8 +7,10 @@
 //  the firmware picks the actual limits.
 //
 //  DYTC encoding (as in Linux thinkpad_acpi): cmd | function << 12 | mode << 16 | valid << 20.
-//    cmd 0 query, 1 set, 2 get, 3 function capabilities. Function 0x0D = PSC; modes 3 low power, 5 balanced, 7 performance.
-//  Mode per power source: boot-arg tpmode=AC,BAT (default 7,5), sysctl debug.tp_mode="7,5" at runtime, "0" = leave alone.
+//    cmd 0 query, 1 set, 2 get, 3 function capabilities. Function 0x0B = MMC: mode 2 performance, 3 low power, 15 balanced
+//    (balanced = MMC off). MMC is one of the functions DYTC accepts without Intel DTT (\_SB.IETM.DPTE = 0); PSC (0x0D)
+//    returns 6 without DTT. Set returns bit 0 = 1 on success (2, 6, 8, 0x0A are errors).
+//  Mode per power source: boot-arg tpmode=AC,BAT (default 2,15), sysctl debug.tp_mode="2,15" at runtime, "0" = leave alone.
 //  Status: sysctl debug.tp_stat, ioreg properties of ThinkPerf. Boot-arg -tpoff disables it.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -34,11 +36,12 @@ static ThinkPerf *gSelf = nullptr;
 static IOService *gPwrSrc = nullptr;
 static IONotifier *gPwrNotifier = nullptr;
 static thread_call_t gTick = nullptr;
-static volatile int gAcMode = 7, gBatMode = 5;
+static volatile int gAcMode = 2, gBatMode = 15;
 static volatile bool gAuto = true;
 static volatile int gLastAC = -1, gApplied = -1;
 static uint32_t gQuery = 0, gCaps = 0, gGet = 0, gSetRes = 0, gSetCount = 0, gReapply = 0;
-static bool gQueryOk = false, gCapsOk = false, gPsc = false;
+static bool gQueryOk = false, gCapsOk = false, gPsc = false;   // gPsc: MMC supported (name kept)
+static volatile bool gFailed = false;   // last set rejected: no retries until the power source or mode setting changes
 static char gLog[1024];
 
 static void tpLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -73,19 +76,27 @@ static void publish() {
 	gSelf->setProperty("Mode-applied", (unsigned long long)(gApplied < 0 ? 0 : gApplied), 32);
 }
 
+static bool validMode(int m) { return m == 2 || m == 3 || m == 15; }
+static bool modeIs(uint32_t get, int want) {   // get: function in bits 8..11, mode in 12..15
+	const uint32_t fn = (get >> 8) & 0xF, md = (get >> 12) & 0xF;
+	return want == 15 ? md == 15 : (fn == 0xB && (int)md == want);
+}
 static bool setMode(int mode) {
-	if (!gPsc || mode < 1 || mode > 8) return false;
-	const uint32_t cmd = 1u | (0x0Du << 12) | ((uint32_t)mode << 16) | (1u << 20);
+	if (!gPsc || !validMode(mode)) return false;
+	const uint32_t valid = mode == 15 ? 0 : 1;
+	const uint32_t cmd = 1u | (0x0Bu << 12) | ((uint32_t)mode << 16) | (valid << 20);
 	uint32_t out = 0;
-	if (!dytc(cmd, out)) return false;
+	if (!dytc(cmd, out)) { gFailed = true; return false; }
 	gSetRes = out; gSetCount++;
 	uint32_t g = 0;
 	if (dytc(2, g)) gGet = g;
 	const uint32_t fn = (gGet >> 8) & 0xF, md = (gGet >> 12) & 0xF;
-	tpLog("set PSC mode %d -> result 0x%x, get 0x%x (function 0x%x mode %u)", mode, out, gGet, fn, md);
-	gApplied = mode;
+	gFailed = !(out & 1);
+	tpLog("set MMC mode %d (cmd 0x%x) -> result 0x%x%s, get 0x%x (function 0x%x mode %u)", mode, cmd, out,
+	      gFailed ? " REJECTED" : "", gGet, fn, md);
+	gApplied = gFailed ? -1 : mode;
 	publish();
-	return true;
+	return !gFailed;
 }
 
 static void tick(thread_call_param_t, thread_call_param_t) {
@@ -96,15 +107,15 @@ static void tick(thread_call_param_t, thread_call_param_t) {
 		} else ac = 1;   // no battery service yet: treat as AC
 		const int want = ac ? gAcMode : gBatMode;
 		if (ac != gLastAC) {
-			gLastAC = ac;
+			gLastAC = ac; gFailed = false;
 			if (want > 0) { tpLog("power %s", ac ? "AC" : "battery"); setMode(want); }
-		} else if (want > 0) {
+		} else if (want > 0 && !gFailed) {
 			// firmware may reset the mode (sleep/wake, Fn shortcuts): check every tick, re-apply if it changed
 			uint32_t g = 0;
 			if (dytc(2, g)) {
 				gGet = g;
 				const uint32_t fn = (g >> 8) & 0xF, md = (g >> 12) & 0xF;
-				if (fn != 0xD || (int)md != want) { gReapply++; tpLog("mode changed to function 0x%x mode %u, re-applying %d", fn, md, want); setMode(want); }
+				if (!modeIs(g, want)) { gReapply++; tpLog("mode changed to function 0x%x mode %u, re-applying %d", fn, md, want); setMode(want); }
 			}
 		}
 	}
@@ -122,8 +133,8 @@ static bool pwrPublished(void *, void *, IOService *svc, IONotifier *) {
 // ---- sysctl
 static int statSysctl SYSCTL_HANDLER_ARGS {
 	char s[256];
-	snprintf(s, sizeof(s), "query 0x%x%s caps 0x%x%s psc %d | get 0x%x (fn 0x%x mode %u) | auto %s ac %d bat %d | applied %d sets %u reapply %u last-result 0x%x",
-	         gQuery, gQueryOk ? "" : "(fail)", gCaps, gCapsOk ? "" : "(fail)", gPsc, gGet, (gGet >> 8) & 0xF, (gGet >> 12) & 0xF,
+	snprintf(s, sizeof(s), "query 0x%x%s caps 0x%x%s mmc %d%s | get 0x%x (fn 0x%x mode %u) | auto %s ac %d bat %d | applied %d sets %u reapply %u last-result 0x%x",
+	         gQuery, gQueryOk ? "" : "(fail)", gCaps, gCapsOk ? "" : "(fail)", gPsc, gFailed ? " REJECTED" : "", gGet, (gGet >> 8) & 0xF, (gGet >> 12) & 0xF,
 	         gAuto ? "on" : "off", gAcMode, gBatMode, gApplied, gSetCount, gReapply, gSetRes);
 	return sysctl_handle_string(oidp, s, 0, req);
 }
@@ -137,8 +148,8 @@ static int modeSysctl SYSCTL_HANDLER_ARGS {
 	if (!e && req->newptr) {
 		int a = 0, b = 0;
 		if (buf[0] == '0' && (buf[1] == 0 || buf[1] == '\n')) { gAuto = false; tpLog("auto off"); }
-		else if (sscanf(buf, "%d,%d", &a, &b) == 2 && a >= 0 && a <= 8 && b >= 0 && b <= 8) {
-			gAcMode = a; gBatMode = b; gAuto = true; gLastAC = -1; tpLog("modes AC %d battery %d", a, b);
+		else if (sscanf(buf, "%d,%d", &a, &b) == 2 && (a == 0 || validMode(a)) && (b == 0 || validMode(b))) {
+			gAcMode = a; gBatMode = b; gAuto = true; gLastAC = -1; gFailed = false; tpLog("modes AC %d battery %d", a, b);
 		} else return EINVAL;
 	}
 	return e;
@@ -156,7 +167,7 @@ bool ThinkPerf::start(IOService *provider) {
 	char m[16] {};
 	if (PE_parse_boot_argn("tpmode", m, sizeof(m))) {
 		int a, b;
-		if (sscanf(m, "%d,%d", &a, &b) == 2 && a >= 0 && a <= 8 && b >= 0 && b <= 8) { gAcMode = a; gBatMode = b; }
+		if (sscanf(m, "%d,%d", &a, &b) == 2 && (a == 0 || validMode(a)) && (b == 0 || validMode(b))) { gAcMode = a; gBatMode = b; }
 		else if (m[0] == '0') gAuto = false;
 	}
 	gQueryOk = dytc(0, gQuery);
@@ -164,11 +175,11 @@ bool ThinkPerf::start(IOService *provider) {
 	dytc(2, gGet);
 	// query: bit 8 = DYTC enabled. Capabilities (cmd 3): FCAP in bits 16..31, bit (16 + function) per function.
 	const bool enabled = gQueryOk && (gQuery & 0x100);
-	gPsc = enabled && gCapsOk && ((gCaps >> (16 + 0x0D)) & 1);
-	tpLog("query 0x%x (%s), capabilities 0x%x, PSC %s, get 0x%x", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
+	gPsc = enabled && gCapsOk && ((gCaps >> (16 + 0x0B)) & 1);
+	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
 	      gCaps, gPsc ? "yes" : "no", gGet);
 	publish();
-	setProperty("Version", "0.1.0");
+	setProperty("Version", "0.1.1");
 	if (gPsc) {
 		if (auto dict = IOService::serviceMatching("IOPMPowerSource")) {
 			gPwrNotifier = IOService::addMatchingNotification(gIOPublishNotification, dict, pwrPublished, nullptr);
