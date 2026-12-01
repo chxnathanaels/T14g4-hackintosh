@@ -1,0 +1,33 @@
+name: build-voodooinput-nopalm
+on:
+  push:
+    branches: [voodooinput-nopalm]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          path: MacKernelSDK
+      - name: Build
+        run: |
+          xcodebuild -jobs 1 -configuration Release ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO 2>&1 | tail -30
+          ls build/Release
+          mkdir -p out && cd build/Release && ditto -c -k --keepParent VoodooInput.kext ../../out/VoodooInput-nopalm.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoodooInput-nopalm
+          path: out/VoodooInput-nopalm.zip
+      - name: Commit build
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add out/VoodooInput-nopalm.zip
+          git commit -m "Build VoodooInput nopalm [skip ci]" || exit 0
+          git push
