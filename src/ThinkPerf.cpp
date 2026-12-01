@@ -13,6 +13,9 @@
 //  Mode per power source: boot-arg tpmode=AC,BAT (default 2,15), sysctl debug.tp_mode="2,15" at runtime, "0" = leave alone.
 //  Function 0x0E is checked before MMC when DYTC applies a policy, so it is switched off for performance and restored to
 //  its boot state for balanced (-tpkeep0e leaves it alone).
+//  Fan: on AC in performance mode the fan goes to level 7 (HKEY.MHAT bit 18, what YogaSMC's fan toggle uses) when the CPU
+//  package reaches tpfan ON (default 70 C) and back to EC automatic at OFF (default 55 C). Boot-arg tpfan=ON,OFF, tpfan=0
+//  off; sysctl debug.tp_fan="70,55" or "0". Package temperature from MSR 0x1B1 / TjMax from MSR 0x1A2.
 //  Status: sysctl debug.tp_stat, ioreg properties of ThinkPerf. Boot-arg -tpoff disables it.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -46,6 +49,10 @@ static bool gQueryOk = false, gCapsOk = false, gPsc = false;   // gPsc: MMC supp
 static volatile bool gFailed = false;
 static bool gF0eBoot = false, gF0eSupported = false, gKeepF0e = false;   // function 0x0E: on at boot? (checked before MMC in SCPF)   // last set rejected: no retries until the power source or mode setting changes
 static char gLog[1024];
+static volatile int gFanOn = 70, gFanOff = 55;   // 0 = fan control off
+static int gTjMax = 100, gTemp = 0;
+static bool gFanMax = false;
+static uint32_t gFanSwitches = 0, gTicks = 0;
 
 static void tpLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void tpLog(const char *fmt, ...) {
@@ -77,6 +84,36 @@ static void publish() {
 	gSelf->setProperty("DYTC-get", gGet, 32);
 	gSelf->setProperty("DYTC-last-set-result", gSetRes, 32);
 	gSelf->setProperty("Mode-applied", (unsigned long long)(gApplied < 0 ? 0 : gApplied), 32);
+}
+
+static inline uint64_t rdmsr(uint32_t msr) {
+	uint32_t lo, hi;
+	asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+	return ((uint64_t)hi << 32) | lo;
+}
+static int pkgTemp() {   // IA32_PACKAGE_THERM_STATUS digital readout (bits 22:16, valid bit 31 not used on package)
+	const uint64_t v = rdmsr(0x1B1);
+	const int dts = (int)((v >> 16) & 0x7F);
+	return gTjMax - dts;
+}
+static bool fanMax(bool on) {
+	if (!gHkey) return false;
+	OSNumber *n = OSNumber::withNumber(on ? (1u << 18) : 0u, 32);
+	if (!n) return false;
+	OSObject *params[1] = {n};
+	UInt32 res = 0;
+	IOReturn r = gHkey->evaluateInteger("MHAT", &res, params, 1);
+	n->release();
+	if (r != kIOReturnSuccess || !res) { tpLog("fan %s: MHAT failed (0x%x, %u)", on ? "max" : "auto", r, res); return false; }
+	gFanMax = on; gFanSwitches++;
+	tpLog("fan %s at %d C", on ? "level 7" : "auto", gTemp);
+	return true;
+}
+static void fanTick(bool perfOnAC) {
+	gTemp = pkgTemp();
+	if (gFanOn <= 0 || !perfOnAC) { if (gFanMax) fanMax(false); return; }
+	if (!gFanMax && gTemp >= gFanOn) fanMax(true);
+	else if (gFanMax && gTemp <= gFanOff) fanMax(false);
 }
 
 static bool validMode(int m) { return m == 2 || m == 3 || m == 15; }
@@ -116,17 +153,18 @@ static bool setMode(int mode) {
 }
 
 static void tick(thread_call_param_t, thread_call_param_t) {
+	gTicks++;
+	int ac = gLastAC;
+	if (gPwrSrc) {
+		if (auto c = OSDynamicCast(OSBoolean, gPwrSrc->getProperty("ExternalConnected"))) ac = c->isTrue() ? 1 : 0;
+	} else ac = 1;   // no battery service yet: treat as AC
 	if (gAuto && gPsc) {
-		int ac = gLastAC;
-		if (gPwrSrc) {
-			if (auto c = OSDynamicCast(OSBoolean, gPwrSrc->getProperty("ExternalConnected"))) ac = c->isTrue() ? 1 : 0;
-		} else ac = 1;   // no battery service yet: treat as AC
 		const int want = ac ? gAcMode : gBatMode;
 		if (ac != gLastAC) {
 			gLastAC = ac; gFailed = false;
 			if (want > 0) { tpLog("power %s", ac ? "AC" : "battery"); setMode(want); }
-		} else if (want > 0 && !gFailed) {
-			// firmware may reset the mode (sleep/wake, Fn shortcuts): check every tick, re-apply if it changed
+		} else if (want > 0 && !gFailed && gTicks % 3 == 0) {
+			// firmware may reset the mode (sleep/wake, sensors): check, re-apply if it changed
 			uint32_t g = 0;
 			if (dytc(2, g)) {
 				gGet = g;
@@ -135,7 +173,8 @@ static void tick(thread_call_param_t, thread_call_param_t) {
 			}
 		}
 	}
-	uint64_t dl; clock_interval_to_deadline(5, kSecondScale, &dl);
+	fanTick(ac == 1 && gApplied == 2);
+	uint64_t dl; clock_interval_to_deadline(2, kSecondScale, &dl);
 	if (gTick) thread_call_enter_delayed(gTick, dl);
 }
 
@@ -148,10 +187,11 @@ static bool pwrPublished(void *, void *, IOService *svc, IONotifier *) {
 
 // ---- sysctl
 static int statSysctl SYSCTL_HANDLER_ARGS {
-	char s[256];
-	snprintf(s, sizeof(s), "query 0x%x%s caps 0x%x%s mmc %d%s | get 0x%x (fn 0x%x mode %u) | auto %s ac %d bat %d | applied %d sets %u reapply %u last-result 0x%x",
+	char s[320];
+	snprintf(s, sizeof(s), "query 0x%x%s caps 0x%x%s mmc %d%s | get 0x%x (fn 0x%x mode %u) | auto %s ac %d bat %d | applied %d sets %u reapply %u last-result 0x%x | temp %d C fan %s (on %d off %d, switches %u)",
 	         gQuery, gQueryOk ? "" : "(fail)", gCaps, gCapsOk ? "" : "(fail)", gPsc, gFailed ? " REJECTED" : "", gGet, (gGet >> 8) & 0xF, (gGet >> 12) & 0xF,
-	         gAuto ? "on" : "off", gAcMode, gBatMode, gApplied, gSetCount, gReapply, gSetRes);
+	         gAuto ? "on" : "off", gAcMode, gBatMode, gApplied, gSetCount, gReapply, gSetRes,
+	         gTemp, gFanMax ? "level 7" : "auto", gFanOn, gFanOff, gFanSwitches);
 	return sysctl_handle_string(oidp, s, 0, req);
 }
 SYSCTL_PROC(_debug, OID_AUTO, tp_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, statSysctl, "A", "");
@@ -171,6 +211,19 @@ static int modeSysctl SYSCTL_HANDLER_ARGS {
 	return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, tp_mode, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, modeSysctl, "A", "");
+static int fanSysctl SYSCTL_HANDLER_ARGS {
+	char buf[16];
+	snprintf(buf, sizeof(buf), gFanOn > 0 ? "%d,%d" : "0", gFanOn, gFanOff);
+	const int e = sysctl_handle_string(oidp, buf, sizeof(buf), req);
+	if (!e && req->newptr) {
+		int a = 0, b = 0;
+		if (buf[0] == '0' && (buf[1] == 0 || buf[1] == '\n')) { gFanOn = 0; tpLog("fan control off"); }
+		else if (sscanf(buf, "%d,%d", &a, &b) == 2 && a > b && b >= 30 && a <= 100) { gFanOn = a; gFanOff = b; tpLog("fan on %d off %d", a, b); }
+		else return EINVAL;
+	}
+	return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, tp_fan, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSysctl, "A", "");
 
 bool ThinkPerf::start(IOService *provider) {
 	if (!IOService::start(provider)) return false;
@@ -178,7 +231,7 @@ bool ThinkPerf::start(IOService *provider) {
 	gHkey = OSDynamicCast(IOACPIPlatformDevice, provider);
 	if (!gHkey) return false;
 	gHkey->retain(); gSelf = this;
-	sysctl_register_oid(&sysctl__debug_tp_stat); sysctl_register_oid(&sysctl__debug_tp_log); sysctl_register_oid(&sysctl__debug_tp_mode);
+	sysctl_register_oid(&sysctl__debug_tp_stat); sysctl_register_oid(&sysctl__debug_tp_log); sysctl_register_oid(&sysctl__debug_tp_mode); sysctl_register_oid(&sysctl__debug_tp_fan);
 
 	char m[16] {};
 	if (PE_parse_boot_argn("tpmode", m, sizeof(m))) {
@@ -186,6 +239,15 @@ bool ThinkPerf::start(IOService *provider) {
 		if (sscanf(m, "%d,%d", &a, &b) == 2 && (a == 0 || validMode(a)) && (b == 0 || validMode(b))) { gAcMode = a; gBatMode = b; }
 		else if (m[0] == '0') gAuto = false;
 	}
+	char f[16] {};
+	if (PE_parse_boot_argn("tpfan", f, sizeof(f))) {
+		int a, b;
+		if (f[0] == '0' && f[1] == 0) gFanOn = 0;
+		else if (sscanf(f, "%d,%d", &a, &b) == 2 && a > b && b >= 30 && a <= 100) { gFanOn = a; gFanOff = b; }
+	}
+	{ const int tj = (int)((rdmsr(0x1A2) >> 16) & 0xFF); if (tj >= 80 && tj <= 115) gTjMax = tj; }
+	gTemp = pkgTemp();
+	tpLog("TjMax %d C, package %d C, fan control %s", gTjMax, gTemp, gFanOn > 0 ? "on" : "off");
 	gQueryOk = dytc(0, gQuery);
 	gCapsOk = dytc(3, gCaps);
 	dytc(2, gGet);
@@ -198,7 +260,7 @@ bool ThinkPerf::start(IOService *provider) {
 	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x, 0x0E %s at boot%s", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
 	      gCaps, gPsc ? "yes" : "no", gGet, gF0eBoot ? "on" : "off", gKeepF0e ? " (kept, -tpkeep0e)" : "");
 	publish();
-	setProperty("Version", "0.1.2");
+	setProperty("Version", "0.2.0");
 	if (gPsc) {
 		if (auto dict = IOService::serviceMatching("IOPMPowerSource")) {
 			gPwrNotifier = IOService::addMatchingNotification(gIOPublishNotification, dict, pwrPublished, nullptr);
@@ -213,9 +275,10 @@ bool ThinkPerf::start(IOService *provider) {
 
 void ThinkPerf::stop(IOService *provider) {
 	if (gTick) { thread_call_cancel_wait(gTick); thread_call_free(gTick); gTick = nullptr; }
+	if (gFanMax) fanMax(false);
 	if (gPwrNotifier) { gPwrNotifier->remove(); gPwrNotifier = nullptr; }
 	OSSafeReleaseNULL(gPwrSrc);
-	sysctl_unregister_oid(&sysctl__debug_tp_stat); sysctl_unregister_oid(&sysctl__debug_tp_log); sysctl_unregister_oid(&sysctl__debug_tp_mode);
+	sysctl_unregister_oid(&sysctl__debug_tp_stat); sysctl_unregister_oid(&sysctl__debug_tp_log); sysctl_unregister_oid(&sysctl__debug_tp_mode); sysctl_unregister_oid(&sysctl__debug_tp_fan);
 	OSSafeReleaseNULL(gHkey); gSelf = nullptr;
 	IOService::stop(provider);
 }
