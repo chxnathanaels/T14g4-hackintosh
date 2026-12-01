@@ -11,6 +11,8 @@
 //    (balanced = MMC off). MMC is one of the functions DYTC accepts without Intel DTT (\_SB.IETM.DPTE = 0); PSC (0x0D)
 //    returns 6 without DTT. Set returns bit 0 = 1 on success (2, 6, 8, 0x0A are errors).
 //  Mode per power source: boot-arg tpmode=AC,BAT (default 2,15), sysctl debug.tp_mode="2,15" at runtime, "0" = leave alone.
+//  Function 0x0E is checked before MMC when DYTC applies a policy, so it is switched off for performance and restored to
+//  its boot state for balanced (-tpkeep0e leaves it alone).
 //  Status: sysctl debug.tp_stat, ioreg properties of ThinkPerf. Boot-arg -tpoff disables it.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -41,7 +43,8 @@ static volatile bool gAuto = true;
 static volatile int gLastAC = -1, gApplied = -1;
 static uint32_t gQuery = 0, gCaps = 0, gGet = 0, gSetRes = 0, gSetCount = 0, gReapply = 0;
 static bool gQueryOk = false, gCapsOk = false, gPsc = false;   // gPsc: MMC supported (name kept)
-static volatile bool gFailed = false;   // last set rejected: no retries until the power source or mode setting changes
+static volatile bool gFailed = false;
+static bool gF0eBoot = false, gF0eSupported = false, gKeepF0e = false;   // function 0x0E: on at boot? (checked before MMC in SCPF)   // last set rejected: no retries until the power source or mode setting changes
 static char gLog[1024];
 
 static void tpLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -77,13 +80,26 @@ static void publish() {
 }
 
 static bool validMode(int m) { return m == 2 || m == 3 || m == 15; }
-static bool modeIs(uint32_t get, int want) {   // get: function in bits 8..11, mode in 12..15
+// get: bit0 ok, function (CICF) in 8..11, mode (CICM) in 12..15, enabled-function flags in 16..31 (bit 16+f).
+static bool modeIs(uint32_t get, int want) {
+	const bool mmc = (get >> (16 + 0x0B)) & 1, f0e = (get >> (16 + 0x0E)) & 1;
 	const uint32_t fn = (get >> 8) & 0xF, md = (get >> 12) & 0xF;
-	return want == 15 ? md == 15 : (fn == 0xB && (int)md == want);
+	if (want == 15) return !mmc;
+	return mmc && fn == 0xB && (int)md == want && (gKeepF0e || !f0e);
 }
+static bool f0e(bool on) {   // DYTC function 0x0E only takes mode 0xF; valid bit = on/off
+	const uint32_t cmd = 1u | (0x0Eu << 12) | (0xFu << 16) | ((on ? 1u : 0u) << 20);
+	uint32_t out = 0;
+	if (!dytc(cmd, out)) return false;
+	tpLog("function 0x0E %s (cmd 0x%x) -> 0x%x", on ? "on" : "off", cmd, out);
+	return out & 1;
+}
+
 static bool setMode(int mode) {
 	if (!gPsc || !validMode(mode)) return false;
 	const uint32_t valid = mode == 15 ? 0 : 1;
+	// 0x0E wins over MMC in SCPF: off for performance/low power, back to its boot state for balanced
+	if (gF0eSupported && !gKeepF0e) f0e(mode == 15 ? gF0eBoot : false);
 	const uint32_t cmd = 1u | (0x0Bu << 12) | ((uint32_t)mode << 16) | (valid << 20);
 	uint32_t out = 0;
 	if (!dytc(cmd, out)) { gFailed = true; return false; }
@@ -176,10 +192,13 @@ bool ThinkPerf::start(IOService *provider) {
 	// query: bit 8 = DYTC enabled. Capabilities (cmd 3): FCAP in bits 16..31, bit (16 + function) per function.
 	const bool enabled = gQueryOk && (gQuery & 0x100);
 	gPsc = enabled && gCapsOk && ((gCaps >> (16 + 0x0B)) & 1);
-	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
-	      gCaps, gPsc ? "yes" : "no", gGet);
+	gF0eSupported = gCapsOk && ((gCaps >> (16 + 0x0E)) & 1);
+	gF0eBoot = (gGet >> (16 + 0x0E)) & 1;
+	gKeepF0e = PE_parse_boot_argn("-tpkeep0e", nullptr, 0);
+	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x, 0x0E %s at boot%s", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
+	      gCaps, gPsc ? "yes" : "no", gGet, gF0eBoot ? "on" : "off", gKeepF0e ? " (kept, -tpkeep0e)" : "");
 	publish();
-	setProperty("Version", "0.1.1");
+	setProperty("Version", "0.1.2");
 	if (gPsc) {
 		if (auto dict = IOService::serviceMatching("IOPMPowerSource")) {
 			gPwrNotifier = IOService::addMatchingNotification(gIOPublishNotification, dict, pwrPublished, nullptr);
