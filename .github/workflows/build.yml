@@ -1,0 +1,38 @@
+name: build-ihc-sequoia
+on:
+  push:
+    branches: [ihc-sequoia]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies (MacKernelSDK, Lilu DEBUG)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p deps && cd deps
+          git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK
+          gh release download -R acidanthera/Lilu -p '*DEBUG.zip' -O lilu.zip
+          unzip -q lilu.zip
+          ls Lilu.kext/Contents/Resources
+      - name: Build
+        run: |
+          DEPS=$PWD/deps bash build.sh $PWD/build
+          mkdir -p out && cd build && ditto -c -k --keepParent IntelHybridCores.kext ../out/IntelHybridCores-0.2.1-Sequoia-Tahoe.zip
+          shasum -a 256 ../out/IntelHybridCores-0.2.1-Sequoia-Tahoe.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IntelHybridCores-0.2.1
+          path: out/IntelHybridCores-0.2.1-Sequoia-Tahoe.zip
+      - name: Commit build
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add out/IntelHybridCores-0.2.1-Sequoia-Tahoe.zip
+          git commit -m "Build IntelHybridCores 0.2.1 [skip ci]" || exit 0
+          git push
