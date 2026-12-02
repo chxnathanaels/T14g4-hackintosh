@@ -10,6 +10,30 @@
 static bool keepPalm = false;
 static bool keepPalmChecked = false;
 static UInt32 palmOverrides = 0;
+// Contact values reported for touchpads without pressure (VoodooI2C PTP): live-tunable for the T14 Gen 4 small-movement test.
+// sysctl debug.vi_contact="MAJOR,MINOR,SIZE,PRESSURE" (default 20,20,10,5 = upstream), debug.vi_palm=1 keeps palm tags.
+#include <sys/sysctl.h>
+static volatile int viMaj = 20, viMin = 20, viSize = 10, viPres = 5;
+static int viContactSysctl SYSCTL_HANDLER_ARGS {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d,%d,%d,%d", viMaj, viMin, viSize, viPres);
+    int e = sysctl_handle_string(oidp, buf, sizeof(buf), req);
+    if (!e && req->newptr) {
+        int a, b, c, d;
+        if (sscanf(buf, "%d,%d,%d,%d", &a, &b, &c, &d) != 4 || a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return EINVAL;
+        viMaj = a; viMin = b; viSize = c; viPres = d;
+    }
+    return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, vi_contact, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, viContactSysctl, "A", "");
+static int viPalmSysctl SYSCTL_HANDLER_ARGS {
+    int v = keepPalm ? 1 : 0;
+    int e = sysctl_handle_int(oidp, &v, 0, req);
+    if (!e && req->newptr) keepPalm = v != 0;
+    return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, vi_palm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, viPalmSysctl, "I", "");
+static bool viSysctlRegistered = false;
 #include "VoodooInputSimulatorDevice.hpp"
 #include "../VoodooInputMultitouch/MultitouchHelpers.h"
 #include "VoodooInputIDs.hpp"
@@ -140,10 +164,10 @@ void VoodooInputSimulatorDevice::constructReportGated(const VoodooInputEvent& mu
             finger_data.Touch_Major = transducer->currentCoordinates.width;
             finger_data.Touch_Minor = transducer->currentCoordinates.width;
         } else {
-            finger_data.Pressure = 5;
-            finger_data.Size = 10;
-            finger_data.Touch_Major = 20;
-            finger_data.Touch_Minor = 20;
+            finger_data.Pressure = (UInt8)viPres;
+            finger_data.Size = (UInt8)viSize;
+            finger_data.Touch_Major = (UInt8)viMaj;
+            finger_data.Touch_Minor = (UInt8)viMin;
         }
         
         if (input_report->Button) {
@@ -218,6 +242,20 @@ bool VoodooInputSimulatorDevice::start(IOService* provider) {
         keepPalmChecked = true;
     }
     setProperty("PalmOverride", keepPalm ? kOSBooleanFalse : kOSBooleanTrue);
+    {
+        char b[32];
+        if (PE_parse_boot_argn("vicontact", b, sizeof(b))) {
+            int a, c, d, f;
+            if (sscanf(b, "%d,%d,%d,%d", &a, &c, &d, &f) == 4 && a >= 0 && a <= 255 && c >= 0 && c <= 255 && d >= 0 && d <= 255 && f >= 0 && f <= 255) {
+                viMaj = a; viMin = c; viSize = d; viPres = f;
+            }
+        }
+    }
+    if (!viSysctlRegistered) {
+        sysctl_register_oid(&sysctl__debug_vi_contact);
+        sysctl_register_oid(&sysctl__debug_vi_palm);
+        viSysctlRegistered = true;
+    }
     if (!super::start(provider))
         return false;
     ready_for_reports = false;
