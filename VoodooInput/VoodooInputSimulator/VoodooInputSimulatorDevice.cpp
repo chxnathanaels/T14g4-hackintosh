@@ -40,6 +40,9 @@ static bool viSysctlRegistered = false;
 static volatile int viSmooth = 16;
 static SInt32 viFx[15], viFy[15];   // filtered position, MT2 units * 16
 static bool viFOn[15];
+static bool viSeen[15];
+// Larger than any real finger movement in one report (~8 ms): snap instead of gliding (finger swap, ID reuse).
+static const SInt32 kViSnap = 400 * 16;
 static int viSmoothSysctl SYSCTL_HANDLER_ARGS {
     int v = viSmooth;
     int e = sysctl_handle_int(oidp, &v, 0, req);
@@ -122,6 +125,8 @@ void VoodooInputSimulatorDevice::constructReportGated(const VoodooInputEvent& mu
     bool input_active = input_report->Button;
     bool is_error_input_active = false;
     
+    for (int j = 0; j < 15; j++) viSeen[j] = false;
+    
     for (int i = 0; i < multitouch_event.contact_count; i++) {
         const VoodooInputTransducer* transducer = &multitouch_event.transducers[i];
 
@@ -198,7 +203,10 @@ void VoodooInputSimulatorDevice::constructReportGated(const VoodooInputEvent& mu
         {
             const int k = viSmooth;
             const SInt32 rx = (SInt32)scaled_x * 16, ry = (SInt32)scaled_y * 16;
-            if (k >= 16 || finger_data.State == kTouchStateStart || finger_data.State == kTouchStateStop || !viFOn[touch_id]) {
+            viSeen[touch_id] = true;
+            const SInt32 dx = rx - viFx[touch_id], dy = ry - viFy[touch_id];
+            const bool far = dx > kViSnap || dx < -kViSnap || dy > kViSnap || dy < -kViSnap;
+            if (k >= 16 || far || finger_data.State == kTouchStateStart || finger_data.State == kTouchStateStop || !viFOn[touch_id]) {
                 viFx[touch_id] = rx; viFy[touch_id] = ry;
             } else {
                 viFx[touch_id] += (rx - viFx[touch_id]) * k / 16;
@@ -214,6 +222,7 @@ void VoodooInputSimulatorDevice::constructReportGated(const VoodooInputEvent& mu
         finger_data.Angle = 0x4; // pi/2
         finger_data.Identifier = touch_id + 1;
     }
+    for (int j = 0; j < 15; j++) if (!viSeen[j]) viFOn[j] = false;   // finger gone this report: next touch starts fresh
 
     if (input_active)
         input_report->TouchActive = 0x3;
