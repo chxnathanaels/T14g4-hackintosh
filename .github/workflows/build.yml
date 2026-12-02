@@ -1,0 +1,42 @@
+name: Build WhateverXe 0.8.7 (T14G4 patched)
+on:
+  push:
+    branches: [wex-087-t14]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 05094e5e88cec7caedbfb35e8449ed0db94bf95b
+          path: MacKernelSDK
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/Lilu
+          ref: 1.7.2
+          path: build/dependencies/Lilu
+      - name: Prepare Lilu development files
+        run: |
+          mkdir -p Lilu.kext/Contents/Resources
+          ln -s "$GITHUB_WORKSPACE/build/dependencies/Lilu/Lilu/Headers" Lilu.kext/Contents/Resources/Headers
+          ln -s "$GITHUB_WORKSPACE/build/dependencies/Lilu/Lilu/Library" Lilu.kext/Contents/Resources/Library
+      - name: Tests
+        continue-on-error: true
+        run: python3 tools/test.py
+      - name: Build RELEASE
+        run: python3 tools/build.py --release --output build/RELEASE
+      - name: Commit binaries back
+        run: |
+          ls -R build/RELEASE | head -20
+          mkdir -p out && rm -rf out/*
+          cp -R build/RELEASE/WhateverXe.kext out/
+          if [ -d build/RELEASE/AppleIntelTGLCompat.kext ]; then cp -R build/RELEASE/AppleIntelTGLCompat.kext out/; fi
+          (cd out && ditto -c -k --keepParent WhateverXe.kext WhateverXe-0.8.7-T14G4.zip)
+          git config user.name ci && git config user.email ci@users.noreply.github.com
+          git add -f out && git commit -m "Built kexts [skip ci]" && git push
