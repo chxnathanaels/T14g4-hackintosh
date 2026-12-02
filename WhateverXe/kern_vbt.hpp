@@ -8,6 +8,9 @@
 #include <string.h>
 #include "kern_xelp_platform.hpp"
 #include "kern_tgl_hdmi_wiring.hpp"
+#if defined(KERNEL)
+#include <pexpert/pexpert.h>
+#endif
 namespace XELP { namespace VBT {
 inline uint16_t u16(const uint8_t *p) {return uint16_t(uint16_t(p[0]) | uint16_t(p[1])<<8);}
 inline uint32_t u32(const uint8_t *p) {return uint32_t(u16(p)) | uint32_t(u16(p+2))<<16;}
@@ -174,7 +177,17 @@ inline void panelFacts(const uint8_t *b,size_t header,size_t size,Ports &ports,c
         internal=d;
     }
     if(internal==PortCount)return;
-    const auto requested=options[handle==0x80?1:0];
+    auto requested=options[handle==0x80?1:0];
+#if defined(KERNEL)
+    // T14G4 test: Lenovo firmware sets panel_type 0xFF and its BDB 42 PnP records match no
+    // installed panel, so the identity match and the all-profiles fallback both fail.
+    // wexpaneltype=N (0-15) selects profile N explicitly, like i915's fallback to profile 0.
+    if(requested==0xff) {
+        uint32_t forced=0xff;
+        if(PE_parse_boot_argn("wexpaneltype",&forced,sizeof(forced)) && forced<16)
+            requested=static_cast<decltype(requested)>(forced);
+    }
+#endif
     if(requested>=16 && requested!=0xff)return;
     // No blind profile-zero fallback. Missing identity is usable only if all
     // profiles agree on every fact consumed by WEX. Ambiguous identity follows

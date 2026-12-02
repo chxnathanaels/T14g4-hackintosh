@@ -1,6 +1,9 @@
 #include "kern_display13_color.hpp"
 #include <mach/clock.h>
 #include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <kern/thread_call.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/graphics/IOGraphicsTypes.h>
@@ -3994,7 +3997,64 @@ extern "C" __attribute__((naked, used)) void tglGuCDMAWriteBridge() {
 		"jmpq *_tglGuCDMAWriteResume(%rip)\n");
 }
 
+// T14G4 (wexecnt=1): tell the ThinkPad EC about Deep Idle the way Windows' Modern Standby does.
+// The DSDT's LPS0 _DSM (PEPD) calls EC.ECNT: display off -> ECNT(1) (standby LED), sleep entry -> ECNT(3)
+// (ESLP=1, EC sleep mode), sleep exit -> ECNT(2), display on -> ECNT(0). macOS never calls that _DSM, so
+// the EC stays "entering sleep" (fast-blinking LED) and keeps raising events that wake Deep Idle at once.
+namespace {
+IOACPIPlatformDevice *t14EC {};
+IONotifier *t14ECNotifier {},*t14SleepNotifier {};
+uint32_t t14ECNTCalls[4] {};
+}
+static void t14ECNT(uint32_t arg) {
+    if(!t14EC || arg>3)return;
+    auto n=OSNumber::withNumber(arg,32);if(!n)return;
+    OSObject *params[] {n};OSObject *result=nullptr;
+    const auto r=t14EC->evaluateObject("ECNT",&result,params,1);
+    n->release();if(result)result->release();
+    if(r==kIOReturnSuccess)t14ECNTCalls[arg]++;
+    IORegistryEntry::getRegistryRoot()->setProperty("T14ECNT",t14ECNTCalls,sizeof(t14ECNTCalls));
+}
+static IOReturn t14SleepHandler(void *,void *,UInt32 type,IOService *,void *,vm_size_t) {
+    switch(type) {
+        case kIOMessageSystemWillSleep: t14ECNT(1);t14ECNT(3);break;
+        case kIOMessageSystemWillPowerOn: t14ECNT(2);break;
+        case kIOMessageSystemHasPoweredOn: t14ECNT(0);break;
+        default: break;
+    }
+    return kIOReturnSuccess;
+}
+static bool t14ECPublished(void *,void *,IOService *service,IONotifier *) {
+    if(t14EC)return true;
+    auto dev=OSDynamicCast(IOACPIPlatformDevice,service);
+    if(!dev || dev->validateObject("ECNT")!=kIOReturnSuccess)return true;
+    dev->retain();t14EC=dev;
+    // Register later from a thread call: at EC publish time (early boot) power management may not be ready.
+    static thread_call_t later {};
+    if(!later)later=thread_call_allocate([](thread_call_param_t,thread_call_param_t) {
+        if(t14SleepNotifier)return;
+        auto pm=IOService::waitForMatchingService(IOService::serviceMatching("IOPMrootDomain"),30ULL*1000000000ULL);
+        if(pm)pm->release();
+        t14SleepNotifier=pm?registerPrioritySleepWakeInterest(t14SleepHandler,nullptr,nullptr):nullptr;
+        IORegistryEntry::getRegistryRoot()->setProperty("T14ECStandby",t14SleepNotifier!=nullptr);
+    },nullptr);
+    if(later) {
+        uint64_t deadline=0;clock_interval_to_deadline(20,kSecondScale,&deadline);
+        thread_call_enter_delayed(later,deadline);
+    }
+    return true;
+}
+
 void XE::init() {
+    {
+        uint32_t ec=0;
+        if(PE_parse_boot_argn("wexecnt",&ec,sizeof(ec)) && ec) {
+            if(auto m=IOService::nameMatching("PNP0C09")) {
+                t14ECNotifier=IOService::addMatchingNotification(gIOFirstPublishNotification,m,t14ECPublished,nullptr,nullptr,0);
+                m->release();
+            }
+        }
+    }
     callbackXE = this;
     // Register notifications before Lilu closes registration. Actual family
     // selection waits for published PCI config space in processKernel.
@@ -6883,7 +6943,125 @@ bool XE::processDisplay13FramebufferTopology(KernelPatcher &patcher,size_t index
 		{shortPulse,wrapDisplay13ShortPulse,orgDisplay13ShortPulse}
 	};
 	const bool ready=patcher.routeMultipleShort(index,routes,arrsize(routes),address,size);
-	patcher.clearError();return ready;
+	patcher.clearError();
+	// Experimental (-wexlinkfix): AppleIntelDisplayPath::getLinkConfig never fills IOFBDPLinkConfig.bitRate
+	// ("Bringup TODO: implement link rate determination from HW values"). Fill it from the firmware's DPLL.
+	if(ready && checkKernelArgument("-wexlinkfix")) {
+		const char *lc="__ZN21AppleIntelDisplayPath13getLinkConfigEP16IOFBDPLinkConfig";
+		const uint8_t lcEntry[] {0x55,0x48,0x89,0xE5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x50};
+		const auto lcFn=patcher.solveSymbol<mach_vm_address_t>(index,lc,address,size);patcher.clearError();
+		bool routed=false;
+		if(lcFn==address+0x95B5A && size>0x95C90 && !memcmp(reinterpret_cast<void *>(lcFn),lcEntry,sizeof(lcEntry))) {
+			KernelPatcher::RouteRequest r(lc,wrapD13LinkConfig,orgD13LinkConfig);
+			routed=patcher.routeMultiple(index,&r,1,address,size);patcher.clearError();
+		}
+		IORegistryEntry::getRegistryRoot()->setProperty("WEXLinkFixRouted",routed);
+		// The bandwidth check in setupClocks uses AppleIntelPort::setupOptimalLaneCount, which reads the
+		// port's link-rate code at +0x128 (6/0xA/0xC/0x14/0x1E). Fill it from the firmware DPLL if unset.
+		const char *ol="__ZN14AppleIntelPort21setupOptimalLaneCountEPK29IODetailedTimingInformationV2j";
+		const uint8_t olEntry[] {0x55,0x48,0x89,0xE5,0x48,0xFF,0x05,0x8D,0x75,0x0B,0x00,0x80,0xBF,0x17,0x01,0x00,0x00,0x00};
+		const auto olFn=patcher.solveSymbol<mach_vm_address_t>(index,ol,address,size);patcher.clearError();
+		bool olRouted=false;
+		if(olFn==address+0x1FBD0 && !memcmp(reinterpret_cast<void *>(olFn),olEntry,sizeof(olEntry))) {
+			KernelPatcher::RouteRequest r2(ol,wrapD13OptimalLanes,orgD13OptimalLanes);
+			olRouted=patcher.routeMultiple(index,&r2,1,address,size);patcher.clearError();
+		}
+		IORegistryEntry::getRegistryRoot()->setProperty("WEXLinkFixLanesRouted",olRouted);
+	}
+	return ready;
+}
+
+// Firmware eDP link-rate code (DP LINK_BW) from the DPLL feeding a Combo DDI. 0 if unknown.
+static uint32_t d13FirmwareLinkCode(unsigned ddi,uint64_t *rec=nullptr) {
+	auto map=display13FBPower.map;
+	if(ddi>=2 || !map || !map->getVirtualAddress() || map->getLength()<0x200000)return 0;
+	auto rd=[&](uint32_t o){return *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+o);};
+	const uint32_t clka=rd(0x164280);const unsigned pll=(clka>>(2*ddi))&3;const bool off=(clka>>(10+ddi))&1;
+	const uint32_t dssm=rd(0x51004);const unsigned ri=(dssm>>29)&7;
+	if(rec)rec[0]=clka;
+	if(off || pll>=2 || ri>=3)return 0;
+	const uint32_t c0=rd(0x164284+8*pll),c1=rd(0x164288+8*pll);
+	if(rec){rec[1]=c0;rec[2]=c1;}
+	const uint32_t refs[] {24000,19200,38400};uint64_t ref=refs[ri];if(ref==38400)ref=19200;
+	const uint64_t dco=(c0&0x3FF)*ref+((((c0>>10)&0x7FFF)*ref)>>15);
+	const unsigned pc=(c1>>2)&0xF,kc=(c1>>6)&7,qm=(c1>>9)&1,qr=(c1>>10)&0xFF;
+	const unsigned p0=pc==1?2:pc==2?3:pc==4?5:pc==8?7:0;
+	const unsigned p2=kc==1?1:kc==2?2:kc==4?3:0;
+	const unsigned p1=qm?qr:1;
+	if(!p0 || !p1 || !p2 || !dco)return 0;
+	const uint64_t khz=dco/(uint64_t(p0)*p1*p2*5);if(rec)rec[3]=khz;
+	const uint32_t rates[][2] {{162000,0x06},{216000,0x08},{243000,0x09},{270000,0x0A},{324000,0x0C},{432000,0x10},{540000,0x14},{810000,0x1E}};
+	for(auto &e:rates)if(khz>=e[0]-e[0]/100 && khz<=e[0]+e[0]/100)return e[1];
+	return 0;
+}
+
+// Diagnostics for -wexlinkfix: panel power, backlight PWM and DDI A state (read-only).
+static void d13PanelSnapshot(uint32_t where) {
+	auto map=display13FBPower.map;
+	if(!map || !map->getVirtualAddress() || map->getLength()<0x200000)return;
+	auto rd=[&](uint32_t o){return *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+o);};
+	static uint32_t seq;
+	uint32_t v[12] {2,where,++seq,rd(0xC7200),rd(0xC7204),rd(0xC8250),rd(0xC8254),rd(0xC8258),rd(0x64000),rd(0x60400),rd(0x70008),rd(0x45400)};
+	IORegistryEntry::getRegistryRoot()->setProperty("WEXPanelState",v,sizeof(v));
+	if(v[2]<=8){char k[32];snprintf(k,sizeof(k),"WEXPanelState%u",v[2]);IORegistryEntry::getRegistryRoot()->setProperty(k,v,sizeof(v));}
+}
+
+uint32_t XE::wrapD13OptimalLanes(void *port, const void *timing, uint32_t bpp) {
+	uint64_t rec[12] {1,UINT32_MAX,0,0,0,0,0,0,0,0,0,0};
+	auto p=static_cast<uint8_t *>(port);
+	auto cfgp=p ? Display13FBMemory::field<uint32_t *>(p,0x548) : nullptr;
+	const unsigned ddi=cfgp ? cfgp[0] : UINT32_MAX;rec[1]=ddi;
+	if(p) {rec[2]=Display13FBMemory::field<uint32_t>(p,0x128);rec[3]=Display13FBMemory::field<uint32_t>(p,0x124);rec[4]=p[0x117];rec[5]=p[0x11];}
+	if(p && ddi<2 && (callbackXE->adlnOutputWiring.panel&(1U<<ddi))) {
+		const auto cur=Display13FBMemory::field<uint32_t>(p,0x128);
+		if(cur!=0x06 && cur!=0x0A && cur!=0x0C && cur!=0x14 && cur!=0x1E) {
+			const auto code=d13FirmwareLinkCode(ddi,rec+8);rec[6]=code;
+			if(code==0x06 || code==0x0A || code==0x0C || code==0x14 || code==0x1E)memcpy(p+0x128,&code,sizeof(code));
+		}
+	}
+	const auto r=FunctionCast(wrapD13OptimalLanes,callbackXE->orgD13OptimalLanes)(port,timing,bpp);
+	if(p)rec[7]=(uint64_t(r)<<32)|Display13FBMemory::field<uint32_t>(p,0x124);
+	IORegistryEntry::getRegistryRoot()->setProperty("WEXLinkFixLanes",rec,sizeof(rec));
+	d13PanelSnapshot(1);
+	return r;
+}
+
+uint32_t XE::wrapD13LinkConfig(void *path, void *config) {
+	const auto r=FunctionCast(wrapD13LinkConfig,callbackXE->orgD13LinkConfig)(path,config);
+	if(!path || !config)return r;
+	auto out=static_cast<uint8_t *>(config);
+	uint64_t rec[10] {2,out[2],UINT32_MAX,0,0,0,0,0,0,0};
+	auto port=Display13FBMemory::field<uint8_t *>(path,0x3648);
+	auto cfgp=port ? Display13FBMemory::field<uint32_t *>(port,0x548) : nullptr;
+	const unsigned ddi=cfgp ? cfgp[0] : UINT32_MAX;rec[2]=ddi;
+	auto map=display13FBPower.map;
+	if(ddi<2 && (callbackXE->adlnOutputWiring.panel&(1U<<ddi)) && map && map->getVirtualAddress() && map->getLength()>=0x200000) {
+		auto rd=[&](uint32_t o){return *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+o);};
+		const uint32_t clka=rd(0x164280);rec[3]=clka;
+		const unsigned pll=(clka>>(2*ddi))&3;const bool off=(clka>>(10+ddi))&1;
+		const uint32_t dssm=rd(0x51004);const unsigned ri=(dssm>>29)&7;
+		if(!off && pll<2 && ri<3) {
+			const uint32_t c0=rd(0x164284+8*pll),c1=rd(0x164288+8*pll);rec[4]=c0;rec[5]=c1;
+			const uint32_t refs[] {24000,19200,38400};uint64_t ref=refs[ri];if(ref==38400)ref=19200;
+			const uint64_t dco=(c0&0x3FF)*ref+((((c0>>10)&0x7FFF)*ref)>>15);rec[6]=dco;
+			const unsigned pc=(c1>>2)&0xF,kc=(c1>>6)&7,qm=(c1>>9)&1,qr=(c1>>10)&0xFF;
+			const unsigned p0=pc==1?2:pc==2?3:pc==4?5:pc==8?7:0;
+			const unsigned p2=kc==1?1:kc==2?2:kc==4?3:0;
+			const unsigned p1=qm?qr:1;
+			if(p0 && p1 && p2 && dco) {
+				const uint64_t khz=dco/(uint64_t(p0)*p1*p2*5);rec[7]=khz;
+				const uint32_t rates[][2] {{162000,0x06},{216000,0x08},{243000,0x09},{270000,0x0A},{324000,0x0C},{432000,0x10},{540000,0x14},{810000,0x1E}};
+				for(auto &e:rates) {
+					const uint64_t lo=e[0]-e[0]/100,hi=e[0]+e[0]/100;
+					if(khz>=lo && khz<=hi) {rec[8]=e[1];out[2]=static_cast<uint8_t>(e[1]);break;}
+				}
+			}
+		}
+	}
+	rec[9]=out[2];
+	IORegistryEntry::getRegistryRoot()->setProperty("WEXLinkFix",rec,sizeof(rec));
+	d13PanelSnapshot(2);
+	return r;
 }
 
 bool XE::wrapAlderLakeNGetOSInformation(IOService *controller) {
@@ -8467,7 +8645,81 @@ void XE::wrapAlderLakeNGamma10(void *path,void *transaction,uint32_t control) {
     if(slot)__sync_lock_test_and_set(&slot->thread,0);
 }
 
+// T14G4: optional backlight smoother (wexblsmooth=1). macOS writes each brightness step
+// to the PCH PWM duty register (0xC8258) in one jump. Ramp to the new duty in small steps
+// from a thread call, so the display workloop is never blocked. Off / on transitions
+// (duty 0) pass straight through. wexblsteps=N (default 24), wexblint=ms (default 6).
+namespace {
+struct BLSmooth {
+    bool parsed {},enabled {};
+    uint32_t steps {24},interval {6};
+    thread_call_t call {};
+    void *access {};
+    volatile uint32_t target {},current {};
+    volatile uint32_t running {},generation {};
+};
+BLSmooth blSmooth;
+void (*blSmoothOrgWrite)(void *,uint64_t,uint32_t) {};
+}
+static void blSmoothParse() {
+    if(blSmooth.parsed)return;
+    blSmooth.parsed=true;
+    uint32_t v=0;
+    if(PE_parse_boot_argn("wexblsmooth",&v,sizeof(v)) && v)blSmooth.enabled=true;
+    if(PE_parse_boot_argn("wexblsteps",&v,sizeof(v)) && v>=2 && v<=200)blSmooth.steps=v;
+    if(PE_parse_boot_argn("wexblint",&v,sizeof(v)) && v>=1 && v<=50)blSmooth.interval=v;
+}
+static void blSmoothWorker(thread_call_param_t,thread_call_param_t) {
+    for(unsigned guard=0;guard<4000;++guard) {
+        const uint32_t gen=__atomic_load_n(&blSmooth.generation,__ATOMIC_ACQUIRE);
+        const uint32_t target=__atomic_load_n(&blSmooth.target,__ATOMIC_ACQUIRE);
+        uint32_t cur=__atomic_load_n(&blSmooth.current,__ATOMIC_ACQUIRE);
+        if(cur==target || !blSmooth.access)break;
+        const uint32_t diff=cur>target?cur-target:target-cur;
+        uint32_t step=diff/blSmooth.steps;if(!step)step=1;
+        // Step size is fixed per target; recompute when a new target arrives.
+        static uint32_t stepFor=UINT32_MAX,stepSize=1;
+        if(stepFor!=gen){stepFor=gen;stepSize=step;}
+        uint32_t next=cur>target?(cur-target>stepSize?cur-stepSize:target):(target-cur>stepSize?cur+stepSize:target);
+        if(!blSmoothOrgWrite)break;
+        blSmoothOrgWrite(blSmooth.access,0xC8258,next);
+        __atomic_store_n(&blSmooth.current,next,__ATOMIC_RELEASE);
+        IOSleep(blSmooth.interval);
+    }
+    __atomic_store_n(&blSmooth.running,0U,__ATOMIC_RELEASE);
+    // A target that changed after the last check restarts the ramp.
+    if(__atomic_load_n(&blSmooth.current,__ATOMIC_ACQUIRE)!=__atomic_load_n(&blSmooth.target,__ATOMIC_ACQUIRE) &&
+       !__atomic_exchange_n(&blSmooth.running,1U,__ATOMIC_ACQ_REL))thread_call_enter(blSmooth.call);
+}
+// Returns true when the write was taken over by the smoother.
+static bool blSmoothWrite(void *access,uint32_t value) {
+    blSmoothParse();
+    if(!blSmooth.enabled || !access)return false;
+    if(!blSmooth.call) {
+        blSmooth.call=thread_call_allocate(blSmoothWorker,nullptr);
+        if(!blSmooth.call){blSmooth.enabled=false;return false;}
+        IORegistryEntry::getRegistryRoot()->setProperty("WEXBacklightSmoother",true);
+    }
+    const uint32_t cur=__atomic_load_n(&blSmooth.current,__ATOMIC_ACQUIRE);
+    if(!value || !cur || access!=blSmooth.access) {
+        // Panel off/on or first write: no ramp. Let any running ramp end at this value.
+        blSmooth.access=access;
+        __atomic_store_n(&blSmooth.target,value,__ATOMIC_RELEASE);
+        __atomic_store_n(&blSmooth.current,value,__ATOMIC_RELEASE);
+        __atomic_add_fetch(&blSmooth.generation,1U,__ATOMIC_ACQ_REL);
+        return false;
+    }
+    __atomic_store_n(&blSmooth.target,value,__ATOMIC_RELEASE);
+    __atomic_add_fetch(&blSmooth.generation,1U,__ATOMIC_ACQ_REL);
+    if(!__atomic_exchange_n(&blSmooth.running,1U,__ATOMIC_ACQ_REL))thread_call_enter(blSmooth.call);
+    return true;
+}
+
 void XE::wrapDisplay13GMBusWrite(void *access,uint64_t reg,uint32_t value) {
+    if(reg==0xC8258) {
+        if(!blSmoothOrgWrite)blSmoothOrgWrite=reinterpret_cast<void (*)(void *,uint64_t,uint32_t)>(callbackXE->orgDisplay13GMBusWrite);
+        if(blSmoothWrite(access,value))return;
+    }
     if(display13DeferClock(access,reg,value,reinterpret_cast<uintptr_t>(__builtin_return_address(0))))return;
     // DISPLAY13_COMBO_FRACTION: qualified nominal writer, physical reference,
     // retained controller/manager. No MMIO or other port's PLL inference.
@@ -16242,7 +16494,38 @@ bool tglCSBSerialize(void *,void *,OSSerialize *serializer) {
 }
 }
 
+// T14G4 Deep Idle wake (ported from rodgod-rr/WhateverXe g15-deep-idle, kern_xe.cpp, 08-09 Nov):
+// in S0 Deep Idle the GPU keeps its state. The stock wake path treats wake as a reset, so the CSB
+// read head is forced to 11 while the hardware write pointer has moved on -> EL-null panics.
+//  - between IntelAccelerator::systemWillSleep and resetOnWake, CSB events are dropped (stale HWS);
+//  - on resetOnWake: re-enable the 12-entry CSB mode bit (GFX_MODE bit 3) if it was lost, restore Apple's
+//    active execlist index (streamer+0x50) saved at sleep, and realign the read head to the hardware write
+//    pointer when it is valid and matches the HWS copy; otherwise initialize as before.
+// Off: -wexwakeresync-off.
+static mach_vm_address_t t14OrgWillSleep=0;
+static volatile uint32_t t14GpuAsleep=0;
+static uint32_t t14ActiveIdx[6][3];
+static uint32_t t14WakeStats[6][6];
+static int t14WakeOff=-1;
+static bool t14WakeDisabled(){if(t14WakeOff<0)t14WakeOff=checkKernelArgument("-wexwakeresync-off");return t14WakeOff;}
+static uint64_t t14WrapWillSleep(void *acc) {
+ const auto r=reinterpret_cast<uint64_t (*)(void *)>(t14OrgWillSleep)(acc);
+ if(!t14WakeDisabled()) {
+  for(unsigned e=0;e<6;++e)if(tglCSBEngines[e].streamer && tglCSBEngines[e].hardwareReady) {
+   TGLCSBIO io(tglCSBEngines[e].streamer,0);if(io.engine>=6)continue;
+   t14ActiveIdx[io.engine][0]=1;t14ActiveIdx[io.engine][1]=*reinterpret_cast<uint32_t *>(io.streamer+0x50);
+  }
+  t14GpuAsleep=0xFFFFFFFF;
+ }
+ return r;
+}
+
 bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t address,size_t size) {
+ {
+  KernelPatcher::RouteRequest t14r[] {{"__ZN16IntelAccelerator15systemWillSleepEv",t14WrapWillSleep,t14OrgWillSleep}};
+  const bool t14ok=patcher.routeMultiple(index,t14r,1,address,size);patcher.clearError();
+  IORegistryEntry::getRegistryRoot()->setProperty("T14WakeHookReady",t14ok);
+ }
  KernelPatcher::RouteRequest routes[] {
   {"__ZN26IGHardwareCommandStreamer54initEP22IOGraphicsAccelerator2P10IOWorkLoopP12IGScheduler510IGHwCsType",wrapTGLCSBInit,orgTGLCSBInit},
   {"__ZN26IGHardwareCommandStreamer511resetOnWakeEv",wrapTGLCSBWake,orgTGLCSBWake},
@@ -16341,13 +16624,38 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
  }
  return ok;
 }
-void XE::wrapTGLCSBWake(void *streamer) { tglCSBInitialize(streamer); }
+void XE::wrapTGLCSBWake(void *streamer) {
+ if(t14WakeDisabled()){tglCSBInitialize(streamer);return;}
+ TGLCSBIO io(streamer,0);io.acquire();
+ const unsigned eng=io.engine;
+ if(eng<6) {
+  auto st=t14WakeStats[eng];st[0]++;
+  // Restore Apple's active execlist index from before sleep (the GPU kept its own).
+  if(t14ActiveIdx[eng][0] && t14ActiveIdx[eng][1]<2)*reinterpret_cast<uint32_t *>(io.streamer+0x50)=t14ActiveIdx[eng][1];
+  // GFX_MODE bit 3 (12-entry CSB) is set only at boot; re-enable with the same masked write if lost.
+  auto mode=reinterpret_cast<volatile uint32_t *>(io.bar+io.modeReg);
+  const uint32_t before=*mode;st[1]=before;
+  if(before!=~0U && !(before&8)){*mode=0x00080008;(void)*mode;}
+  const uint32_t ptr=*reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg),wp=ptr&0xF;
+  const uint32_t hwsTail=*reinterpret_cast<volatile uint32_t *>(io.hwsp+0xBC);
+  st[2]=ptr;st[3]=hwsTail;
+  auto &e=tglCSBEngines[eng];
+  const bool keep=wp<TGLCSB::Capacity && hwsTail==wp && e.streamer==streamer && e.hardwareReady;
+  st[4]=keep;
+  if(keep){e.state.head=wp;e.state.error=TGLCSB::Error::None;*reinterpret_cast<uint32_t *>(io.streamer+0x1C04)=wp;++e.resets;}
+  else tglCSBInitialize(streamer);
+  __sync_fetch_and_and(&t14GpuAsleep,~(1U<<eng));
+ } else tglCSBInitialize(streamer);
+ IORegistryEntry::getRegistryRoot()->setProperty("T14WakeResync",t14WakeStats,sizeof(t14WakeStats));
+}
 void XE::wrapTGLCSBReset(void *streamer) {
  tglCSBInitialize(streamer);
  FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(streamer);
 }
 void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
- TGLCSBIO io(streamer,flags);auto &engine=tglCSBEngines[io.engine];
+ TGLCSBIO io(streamer,flags);
+ if(io.engine<6 && (t14GpuAsleep&(1U<<io.engine))){if(io.engine<6)t14WakeStats[io.engine][5]++;return;}
+ auto &engine=tglCSBEngines[io.engine];
  if (engine.streamer!=streamer ||
   *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)!=engine.state.head)
   PANIC("igfx","CSB12 native/software head mismatch e=%u",io.engine);
