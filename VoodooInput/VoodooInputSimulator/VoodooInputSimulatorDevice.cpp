@@ -37,7 +37,7 @@ static bool viSysctlRegistered = false;
 // Smoothing for coarse touchpads (T14 Gen 4: one pad step = ~6 MT2 units). Each finger's reported position moves toward
 // the real one by K/16 per report, so slow movement arrives as small continuous steps instead of "0, 0, jump".
 // debug.vi_smooth=K: 16 = off (upstream behaviour), 8 = half, 4 = quarter. Boot-arg vismooth=K.
-static volatile int viSmooth = 16;
+static volatile int viSmooth = 4;
 static SInt32 viFx[15], viFy[15];   // filtered position, MT2 units * 16
 static bool viFOn[15];
 static bool viSeen[15];
