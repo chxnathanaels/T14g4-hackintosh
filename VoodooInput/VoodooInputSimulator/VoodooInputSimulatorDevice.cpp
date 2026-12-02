@@ -34,6 +34,19 @@ static int viPalmSysctl SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_debug, OID_AUTO, vi_palm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, viPalmSysctl, "I", "");
 static bool viSysctlRegistered = false;
+// Smoothing for coarse touchpads (T14 Gen 4: one pad step = ~6 MT2 units). Each finger's reported position moves toward
+// the real one by K/16 per report, so slow movement arrives as small continuous steps instead of "0, 0, jump".
+// debug.vi_smooth=K: 16 = off (upstream behaviour), 8 = half, 4 = quarter. Boot-arg vismooth=K.
+static volatile int viSmooth = 16;
+static SInt32 viFx[15], viFy[15];   // filtered position, MT2 units * 16
+static bool viFOn[15];
+static int viSmoothSysctl SYSCTL_HANDLER_ARGS {
+    int v = viSmooth;
+    int e = sysctl_handle_int(oidp, &v, 0, req);
+    if (!e && req->newptr) { if (v < 1 || v > 16) return EINVAL; viSmooth = v; }
+    return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, vi_smooth, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, viSmoothSysctl, "I", "");
 #include "VoodooInputSimulatorDevice.hpp"
 #include "../VoodooInputMultitouch/MultitouchHelpers.h"
 #include "VoodooInputIDs.hpp"
@@ -182,6 +195,19 @@ void VoodooInputSimulatorDevice::constructReportGated(const VoodooInputEvent& mu
             finger_data.Touch_Major = 0;
         }
 
+        {
+            const int k = viSmooth;
+            const SInt32 rx = (SInt32)scaled_x * 16, ry = (SInt32)scaled_y * 16;
+            if (k >= 16 || finger_data.State == kTouchStateStart || finger_data.State == kTouchStateStop || !viFOn[touch_id]) {
+                viFx[touch_id] = rx; viFy[touch_id] = ry;
+            } else {
+                viFx[touch_id] += (rx - viFx[touch_id]) * k / 16;
+                viFy[touch_id] += (ry - viFy[touch_id]) * k / 16;
+            }
+            viFOn[touch_id] = finger_data.State != kTouchStateStop;
+            scaled_x = (IOFixed)((viFx[touch_id] + 8) / 16);
+            scaled_y = (IOFixed)((viFy[touch_id] + 8) / 16);
+        }
         finger_data.X = (SInt16)(scaled_x - (MT2_MAX_X / 2));
         finger_data.Y = (SInt16)(scaled_y - (MT2_MAX_Y / 2)) * -1;
         
@@ -251,9 +277,11 @@ bool VoodooInputSimulatorDevice::start(IOService* provider) {
             }
         }
     }
+    { int k; if (PE_parse_boot_argn("vismooth", &k, sizeof(k)) && k >= 1 && k <= 16) viSmooth = k; }
     if (!viSysctlRegistered) {
         sysctl_register_oid(&sysctl__debug_vi_contact);
         sysctl_register_oid(&sysctl__debug_vi_palm);
+        sysctl_register_oid(&sysctl__debug_vi_smooth);
         viSysctlRegistered = true;
     }
     if (!super::start(provider))
