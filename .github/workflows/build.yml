@@ -1,0 +1,53 @@
+name: Build VoodooI2C-Tuned (master, with GPIO interrupt-type fix)
+on:
+  push:
+    branches: [vi2c-build]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        path: self
+    - name: Checkout VoodooI2C-Tuned
+      uses: actions/checkout@v4
+      with:
+        repository: chxnathanaels/VoodooI2C-Tuned
+        submodules: recursive
+        path: src
+    - name: Checkout MacKernelSDK
+      uses: actions/checkout@v4
+      with:
+        repository: acidanthera/MacKernelSDK
+        path: src/MacKernelSDK
+    - name: VoodooInput Bootstrap
+      working-directory: src
+      run: |
+        src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/VoodooInput/master/VoodooInput/Scripts/bootstrap.sh) && eval "$src" && mv VoodooInput Dependencies
+    - name: Build tuned VoodooInput
+      working-directory: src/Dependencies/VoodooInput-Tuned
+      run: |
+        ln -s "$GITHUB_WORKSPACE/src/MacKernelSDK" MacKernelSDK
+        for c in Debug Release; do
+          xcodebuild -project VoodooInput.xcodeproj -configuration $c ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO SYMROOT="$PWD/build" -jobs 1 | tail -5
+          dst="$GITHUB_WORKSPACE/src/Dependencies/VoodooInput/$c/VoodooInput.kext/Contents"
+          cp -f "build/$c/VoodooInput.kext/Contents/MacOS/VoodooInput" "$dst/MacOS/VoodooInput"
+          cp -f "build/$c/VoodooInput.kext/Contents/Info.plist" "$dst/Info.plist"
+          rm -rf "$dst/_CodeSignature"
+          strings -a "$dst/MacOS/VoodooInput" | grep -q vi_smooth
+        done
+    - name: Build Release VoodooI2C
+      working-directory: src
+      run: xcodebuild -workspace VoodooI2C.xcworkspace -scheme VoodooI2C -derivedDataPath build -jobs 1 -configuration Release | tail -20
+    - name: Commit result
+      run: |
+        cd src && git log -1 --format='%h %s' > ../self/BUILT_FROM.txt; cd ..
+        ls -la src/build/Build/Products/Release/
+        mkdir -p self/out && rm -rf self/out/*
+        cp src/build/Build/Products/Release/*.zip self/out/ || (cd src/build/Build/Products/Release && ditto -c -k --keepParent VoodooI2C.kext "$GITHUB_WORKSPACE/self/out/VoodooI2C.zip" && ditto -c -k --keepParent VoodooI2CHID.kext "$GITHUB_WORKSPACE/self/out/VoodooI2CHID.zip")
+        cd self && git config user.name ci && git config user.email ci@users.noreply.github.com
+        git add -A out BUILT_FROM.txt && git commit -m "Built VoodooI2C-Tuned [skip ci]" && git push
