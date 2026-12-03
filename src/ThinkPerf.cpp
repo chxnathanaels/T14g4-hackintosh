@@ -20,6 +20,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <IOKit/pci/IOPCIDevice.h>
 #include <kern/thread_call.h>
 #include <sys/sysctl.h>
 #include <libkern/OSAtomic.h>
@@ -225,13 +226,61 @@ static int fanSysctl SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_debug, OID_AUTO, tp_fan, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSysctl, "A", "");
 
+// ---- idle diagnostic (debug.tp_idle): package C-state limit + PCIe ASPM/LTR/L1SS/D-state per device. Read-only.
+static int idleSysctl SYSCTL_HANDLER_ARGS {
+	const size_t cap = 12288;
+	char *s = (char *)IOMalloc(cap);
+	if (!s) return ENOMEM;
+	size_t n = 0;
+#define APP(...) do { if (n < cap) n += snprintf(s + n, cap - n, __VA_ARGS__); } while (0)
+	const uint64_t e2 = rdmsr(0xE2);
+	APP("MSR 0xE2 = 0x%llx: pkg C-state limit %llu%s\n", e2, e2 & 0xF, (e2 >> 15) & 1 ? " (locked)" : "");
+	APP("dev       ven:dev  name           ASPMcap ASPMon  LTRcap LTRon L1SScap L1SSon D\n");
+	OSDictionary *m = IOService::serviceMatching("IOPCIDevice");
+	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
+	if (m) m->release();
+	if (it) {
+		while (OSObject *o = it->getNextObject()) {
+			IOPCIDevice *d = OSDynamicCast(IOPCIDevice, o);
+			if (!d) continue;
+			const uint16_t ven = d->configRead16(0), dev = d->configRead16(2);
+			if (ven == 0xFFFF) { APP("%02x:%02x.%x  (no response / D3cold) %s\n", d->getBusNumber(), d->getDeviceNumber(), d->getFunctionNumber(), d->getName()); continue; }
+			UInt32 pe = 0, pm = 0, l1 = 0;
+			const char *aspm[] = {"-", "L0s", "L1", "L0s+L1"};
+			int capA = -1, onA = -1, ltrC = -1, ltrE = -1, l1c = -1, l1e = -1, dst = -1;
+			if (d->findPCICapability(0x10, &pe) && pe) {
+				capA = (d->configRead32(pe + 0x0C) >> 10) & 3;
+				onA = d->configRead16(pe + 0x10) & 3;
+				ltrC = (d->configRead32(pe + 0x24) >> 11) & 1;
+				ltrE = (d->configRead16(pe + 0x28) >> 10) & 1;
+			}
+			if (d->extendedFindPCICapability(0x1E, &l1) && l1) {
+				l1c = d->configRead32(l1 + 4) & 0xF;
+				l1e = d->configRead32(l1 + 8) & 0xF;
+			}
+			if (d->findPCICapability(0x01, &pm) && pm) dst = d->configRead16(pm + 4) & 3;
+			APP("%02x:%02x.%x   %04x:%04x %-14.14s %-7s %-7s %-6s %-5s 0x%-5x 0x%-5x %d\n",
+			    d->getBusNumber(), d->getDeviceNumber(), d->getFunctionNumber(), ven, dev, d->getName(),
+			    capA < 0 ? "n/a" : aspm[capA], onA < 0 ? "n/a" : aspm[onA],
+			    ltrC < 0 ? "n/a" : (ltrC ? "yes" : "no"), ltrE < 0 ? "n/a" : (ltrE ? "yes" : "no"),
+			    l1c < 0 ? 0 : l1c, l1e < 0 ? 0 : l1e, dst);
+		}
+		it->release();
+	}
+#undef APP
+	const int e = sysctl_handle_string(oidp, s, 0, req);
+	IOFree(s, cap);
+	return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, tp_idle, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, idleSysctl, "A", "");
+
 bool ThinkPerf::start(IOService *provider) {
 	if (!IOService::start(provider)) return false;
 	if (PE_parse_boot_argn("-tpoff", nullptr, 0)) { IOLog("ThinkPerf: disabled (-tpoff)\n"); return false; }
 	gHkey = OSDynamicCast(IOACPIPlatformDevice, provider);
 	if (!gHkey) return false;
 	gHkey->retain(); gSelf = this;
-	sysctl_register_oid(&sysctl__debug_tp_stat); sysctl_register_oid(&sysctl__debug_tp_log); sysctl_register_oid(&sysctl__debug_tp_mode); sysctl_register_oid(&sysctl__debug_tp_fan);
+	sysctl_register_oid(&sysctl__debug_tp_stat); sysctl_register_oid(&sysctl__debug_tp_log); sysctl_register_oid(&sysctl__debug_tp_mode); sysctl_register_oid(&sysctl__debug_tp_fan); sysctl_register_oid(&sysctl__debug_tp_idle);
 
 	char m[16] {};
 	if (PE_parse_boot_argn("tpmode", m, sizeof(m))) {
@@ -260,7 +309,7 @@ bool ThinkPerf::start(IOService *provider) {
 	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x, 0x0E %s at boot%s", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
 	      gCaps, gPsc ? "yes" : "no", gGet, gF0eBoot ? "on" : "off", gKeepF0e ? " (kept, -tpkeep0e)" : "");
 	publish();
-	setProperty("Version", "0.2.0");
+	setProperty("Version", "0.2.1");
 	if (gPsc) {
 		if (auto dict = IOService::serviceMatching("IOPMPowerSource")) {
 			gPwrNotifier = IOService::addMatchingNotification(gIOPublishNotification, dict, pwrPublished, nullptr);
@@ -278,7 +327,7 @@ void ThinkPerf::stop(IOService *provider) {
 	if (gFanMax) fanMax(false);
 	if (gPwrNotifier) { gPwrNotifier->remove(); gPwrNotifier = nullptr; }
 	OSSafeReleaseNULL(gPwrSrc);
-	sysctl_unregister_oid(&sysctl__debug_tp_stat); sysctl_unregister_oid(&sysctl__debug_tp_log); sysctl_unregister_oid(&sysctl__debug_tp_mode); sysctl_unregister_oid(&sysctl__debug_tp_fan);
+	sysctl_unregister_oid(&sysctl__debug_tp_stat); sysctl_unregister_oid(&sysctl__debug_tp_log); sysctl_unregister_oid(&sysctl__debug_tp_mode); sysctl_unregister_oid(&sysctl__debug_tp_fan); sysctl_unregister_oid(&sysctl__debug_tp_idle);
 	OSSafeReleaseNULL(gHkey); gSelf = nullptr;
 	IOService::stop(provider);
 }
