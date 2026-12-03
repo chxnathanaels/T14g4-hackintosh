@@ -245,7 +245,7 @@ static int idleSysctl SYSCTL_HANDLER_ARGS {
 			if (!d) continue;
 			const uint16_t ven = d->configRead16(0), dev = d->configRead16(2);
 			if (ven == 0xFFFF) { APP("%02x:%02x.%x  (no response / D3cold) %s\n", d->getBusNumber(), d->getDeviceNumber(), d->getFunctionNumber(), d->getName()); continue; }
-			UInt32 pe = 0, pm = 0, l1 = 0;
+			UInt8 pe = 0, pm = 0; IOByteCount l1 = 0;
 			const char *aspm[] = {"-", "L0s", "L1", "L0s+L1"};
 			int capA = -1, onA = -1, ltrC = -1, ltrE = -1, l1c = -1, l1e = -1, dst = -1;
 			if (d->findPCICapability(0x10, &pe) && pe) {
@@ -255,8 +255,8 @@ static int idleSysctl SYSCTL_HANDLER_ARGS {
 				ltrE = (d->configRead16(pe + 0x28) >> 10) & 1;
 			}
 			if (d->extendedFindPCICapability(0x1E, &l1) && l1) {
-				l1c = d->configRead32(l1 + 4) & 0xF;
-				l1e = d->configRead32(l1 + 8) & 0xF;
+				l1c = d->configRead32((UInt32)l1 + 4) & 0xF;
+				l1e = d->configRead32((UInt32)l1 + 8) & 0xF;
 			}
 			if (d->findPCICapability(0x01, &pm) && pm) dst = d->configRead16(pm + 4) & 3;
 			APP("%02x:%02x.%x   %04x:%04x %-14.14s %-7s %-7s %-6s %-5s 0x%-5x 0x%-5x %d\n",
