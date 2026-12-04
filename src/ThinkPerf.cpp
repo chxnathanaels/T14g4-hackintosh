@@ -274,13 +274,55 @@ static int idleSysctl SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_debug, OID_AUTO, tp_idle, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, idleSysctl, "A", "");
 
+// ---- display hotplug diagnostic (debug.tp_hpd): read-only dump of the iGPU interrupt/hotplug registers.
+static int hpdSysctl SYSCTL_HANDLER_ARGS {
+	char s[1400]; size_t n = 0;
+#define APP(...) do { if (n < sizeof(s)) n += snprintf(s + n, sizeof(s) - n, __VA_ARGS__); } while (0)
+	IOPCIDevice *gpu = nullptr;
+	OSDictionary *m = IOService::serviceMatching("IOPCIDevice");
+	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
+	if (m) m->release();
+	if (it) {
+		while (OSObject *o = it->getNextObject()) {
+			IOPCIDevice *d = OSDynamicCast(IOPCIDevice, o);
+			if (d && d->configRead16(0) == 0x8086 && (d->configRead32(8) >> 24) == 0x03) { gpu = d; gpu->retain(); break; }
+		}
+		it->release();
+	}
+	if (!gpu) { APP("no Intel GPU found\n"); return sysctl_handle_string(oidp, s, 0, req); }
+	IODeviceMemory *mem = gpu->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
+	IOMemoryMap *map = mem ? mem->map() : nullptr;
+	if (!map) { APP("BAR0 map failed\n"); gpu->release(); return sysctl_handle_string(oidp, s, 0, req); }
+	volatile uint32_t *r = (volatile uint32_t *)map->getVirtualAddress();
+	const size_t len = (size_t)map->getLength();
+	struct Reg { uint32_t off; const char *name; } regs[] = {
+		{0x44200, "DISPLAY_INT_CTL"},
+		{0x44440, "DE_MISC_ISR"}, {0x44444, "DE_MISC_IMR"}, {0x44448, "DE_MISC_IIR"}, {0x4444C, "DE_MISC_IER"},
+		{0x44460, "DE_PORT_ISR"}, {0x44464, "DE_PORT_IMR"}, {0x44468, "DE_PORT_IIR"}, {0x4446C, "DE_PORT_IER"},
+		{0x44470, "DE_HPD_ISR"}, {0x44474, "DE_HPD_IMR"}, {0x44478, "DE_HPD_IIR"}, {0x4447C, "DE_HPD_IER"},
+		{0xC4000, "SDE_ISR"}, {0xC4004, "SDE_IMR"}, {0xC4008, "SDE_IIR"}, {0xC400C, "SDE_IER"},
+		{0xC4030, "SHOTPLUG_CTL_DDI"}, {0xC4034, "SHOTPLUG_CTL_TC"}, {0xC4038, "SHPD_FILTER_CNT"},
+		{0x64000, "DDI_BUF_CTL_A"}, {0x64100, "DDI_BUF_CTL_B"},
+		{0x60400, "TRANS_DDI_FUNC_A"}, {0x61400, "TRANS_DDI_FUNC_B"},
+		{0x70008, "PIPE_CONF_A"}, {0x71008, "PIPE_CONF_B"},
+		{0x45400, "PWR_WELL_CTL2"},
+	};
+	for (auto &g : regs) {
+		if (g.off + 4 <= len) APP("%-17s 0x%05x = 0x%08x\n", g.name, g.off, r[g.off / 4]);
+	}
+	map->release(); gpu->release();
+#undef APP
+	return sysctl_handle_string(oidp, s, 0, req);
+}
+SYSCTL_PROC(_debug, OID_AUTO, tp_hpd, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, hpdSysctl, "A", "");
+
 bool ThinkPerf::start(IOService *provider) {
 	if (!IOService::start(provider)) return false;
 	if (PE_parse_boot_argn("-tpoff", nullptr, 0)) { IOLog("ThinkPerf: disabled (-tpoff)\n"); return false; }
 	gHkey = OSDynamicCast(IOACPIPlatformDevice, provider);
 	if (!gHkey) return false;
 	gHkey->retain(); gSelf = this;
-	sysctl_register_oid(&sysctl__debug_tp_stat); sysctl_register_oid(&sysctl__debug_tp_log); sysctl_register_oid(&sysctl__debug_tp_mode); sysctl_register_oid(&sysctl__debug_tp_fan); sysctl_register_oid(&sysctl__debug_tp_idle);
+	sysctl_register_oid(&sysctl__debug_tp_stat); sysctl_register_oid(&sysctl__debug_tp_log); sysctl_register_oid(&sysctl__debug_tp_mode); sysctl_register_oid(&sysctl__debug_tp_fan); sysctl_register_oid(&sysctl__debug_tp_idle); sysctl_register_oid(&sysctl__debug_tp_hpd);
 
 	char m[16] {};
 	if (PE_parse_boot_argn("tpmode", m, sizeof(m))) {
@@ -309,7 +351,7 @@ bool ThinkPerf::start(IOService *provider) {
 	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x, 0x0E %s at boot%s", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
 	      gCaps, gPsc ? "yes" : "no", gGet, gF0eBoot ? "on" : "off", gKeepF0e ? " (kept, -tpkeep0e)" : "");
 	publish();
-	setProperty("Version", "0.2.1");
+	setProperty("Version", "0.2.2");
 	if (gPsc) {
 		if (auto dict = IOService::serviceMatching("IOPMPowerSource")) {
 			gPwrNotifier = IOService::addMatchingNotification(gIOPublishNotification, dict, pwrPublished, nullptr);
@@ -327,7 +369,7 @@ void ThinkPerf::stop(IOService *provider) {
 	if (gFanMax) fanMax(false);
 	if (gPwrNotifier) { gPwrNotifier->remove(); gPwrNotifier = nullptr; }
 	OSSafeReleaseNULL(gPwrSrc);
-	sysctl_unregister_oid(&sysctl__debug_tp_stat); sysctl_unregister_oid(&sysctl__debug_tp_log); sysctl_unregister_oid(&sysctl__debug_tp_mode); sysctl_unregister_oid(&sysctl__debug_tp_fan); sysctl_unregister_oid(&sysctl__debug_tp_idle);
+	sysctl_unregister_oid(&sysctl__debug_tp_stat); sysctl_unregister_oid(&sysctl__debug_tp_log); sysctl_unregister_oid(&sysctl__debug_tp_mode); sysctl_unregister_oid(&sysctl__debug_tp_fan); sysctl_unregister_oid(&sysctl__debug_tp_idle); sysctl_unregister_oid(&sysctl__debug_tp_hpd);
 	OSSafeReleaseNULL(gHkey); gSelf = nullptr;
 	IOService::stop(provider);
 }
