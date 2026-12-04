@@ -235,6 +235,23 @@ static int idleSysctl SYSCTL_HANDLER_ARGS {
 #define APP(...) do { if (n < cap) n += snprintf(s + n, cap - n, __VA_ARGS__); } while (0)
 	const uint64_t e2 = rdmsr(0xE2);
 	APP("MSR 0xE2 = 0x%llx: pkg C-state limit %llu%s\n", e2, e2 & 0xF, (e2 >> 15) & 1 ? " (locked)" : "");
+	{	// Measured residency over 2 s, straight from the hardware counters (independent of powermetrics).
+		static const uint32_t ms[] = {0x60D, 0x3F8, 0x3F9, 0x3FA, 0x630, 0x631, 0x632, 0x3FD, 0x3FE};
+		static const char *nm[] = {"PC2", "PC3", "PC6", "PC7", "PC8", "PC9", "PC10", "CC6", "CC7"};
+		uint64_t a[9], b[9];
+		const uint64_t t0 = __builtin_ia32_rdtsc();
+		for (int i = 0; i < 9; i++) a[i] = rdmsr(ms[i]);
+		IOSleep(2000);
+		const uint64_t t1 = __builtin_ia32_rdtsc();
+		for (int i = 0; i < 9; i++) b[i] = rdmsr(ms[i]);
+		const uint64_t dt = t1 - t0;
+		APP("residency over 2 s (package from MSRs; CC* = core of the reading CPU):\n ");
+		for (int i = 0; i < 9; i++) {
+			const uint64_t d = b[i] - a[i];
+			APP(" %s %llu.%llu%%", nm[i], dt ? d * 100 / dt : 0, dt ? (d * 1000 / dt) % 10 : 0);
+		}
+		APP("\n");
+	}
 	APP("dev       ven:dev  name           ASPMcap ASPMon  LTRcap LTRon L1SScap L1SSon D\n");
 	OSDictionary *m = IOService::serviceMatching("IOPCIDevice");
 	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
@@ -351,7 +368,7 @@ bool ThinkPerf::start(IOService *provider) {
 	tpLog("query 0x%x (%s), capabilities 0x%x, MMC %s, get 0x%x, 0x0E %s at boot%s", gQuery, enabled ? "enabled" : "NOT enabled (WNTF/TATC?)",
 	      gCaps, gPsc ? "yes" : "no", gGet, gF0eBoot ? "on" : "off", gKeepF0e ? " (kept, -tpkeep0e)" : "");
 	publish();
-	setProperty("Version", "0.2.2");
+	setProperty("Version", "0.2.3");
 	if (gPsc) {
 		if (auto dict = IOService::serviceMatching("IOPMPowerSource")) {
 			gPwrNotifier = IOService::addMatchingNotification(gIOPublishNotification, dict, pwrPublished, nullptr);
