@@ -1,0 +1,46 @@
+name: Build IntelMausi with Raptor Lake I219 IDs (0DC5/0DC6/0DC7/0DC8)
+on:
+  push:
+    branches: [mausi-rpl]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        path: self
+    - name: Checkout IntelMausi (acidanthera, pinned)
+      uses: actions/checkout@v4
+      with:
+        repository: acidanthera/IntelMausi
+        ref: 3797f58
+        fetch-depth: 0
+        path: src
+    - name: Checkout MacKernelSDK
+      uses: actions/checkout@v4
+      with:
+        repository: acidanthera/MacKernelSDK
+        path: src/MacKernelSDK
+    - name: Apply patch
+      working-directory: src
+      run: |
+        git apply --verbose ../self/intelmausi-rpl-i219.patch
+        grep -q 0x0DC58086 IntelMausiEthernet/IntelMausiEthernet-Info.plist
+    - name: Build
+      working-directory: src
+      run: |
+        xcodebuild -jobs 1 -configuration Release ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO | tail -15
+        ls -la build/Release/
+        strings -a build/Release/IntelMausi.kext/Contents/MacOS/IntelMausi | grep -E "I219LM23|I219V22"
+        /usr/libexec/PlistBuddy -c "Print :IOKitPersonalities" build/Release/IntelMausi.kext/Contents/Info.plist | grep -o "0x0DC58086"
+    - name: Commit result
+      run: |
+        mkdir -p self/out && rm -rf self/out/*
+        cd src/build/Release && ditto -c -k --keepParent IntelMausi.kext "$GITHUB_WORKSPACE/self/out/IntelMausi-1.0.9-RPL.zip"
+        cd "$GITHUB_WORKSPACE/src" && echo "acidanthera/IntelMausi $(git log -1 --format='%h %s') + intelmausi-rpl-i219.patch" > ../self/BUILT_FROM.txt
+        cd "$GITHUB_WORKSPACE/self" && git config user.name ci && git config user.email ci@users.noreply.github.com
+        git add -A out BUILT_FROM.txt && git commit -m "Built IntelMausi RPL [skip ci]" && git push
