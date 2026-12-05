@@ -1,0 +1,216 @@
+diff --git a/S0ixStandby/S0ixGPU.cpp b/S0ixStandby/S0ixGPU.cpp
+index cb6d7db..b4537b9 100644
+--- a/S0ixStandby/S0ixGPU.cpp
++++ b/S0ixStandby/S0ixGPU.cpp
+@@ -568,6 +568,136 @@ void S0ixStandby::refclkWake()
+ 	refclkCount++;
+ }
+ 
++// -s0ixdisppw[=level] (experiment, ThinkPad T14 Gen 4 / RPL-U 8086:a7a1 with
++// WhateverXe; same picture as the Latitude 5540 in #9): macOS sets DC9 for
++// Deep Idle but PWR_WELL_CTL2 stays 0xfc0f (PW1, PW2, pipes A/B/C requested)
++// through the halt, the DMC isn't running, and the package stays at PC2.
++// i915 drops CTL2 to 0x3 with the panel off and to 0 at suspend
++// (icl_display_core_uninit, then DC9). This releases the requests at the sleep
++// action, only when macOS is done with the display (DC_STATE_EN bit 3 set),
++// and requests them again at the wake action before any driver wakes, so the
++// display driver finds the registers as it left them.
++// XE_LPD CTL2 layout (Linux intel_display_power_map.c xelpd; WhateverXe
++// kern_display13_power.hpp): index PW1 0, PW2 1, PIPE_A 5, PIPE_B 6, PIPE_C 7;
++// request bit 2*idx+1, state bit 2*idx; fuse PG status bit 26-idx.
++// Level 1: pipes B and C (if their transcoder is off) and PW2.
++// Level 2: also pipe A (i915 panel-off state, PW1 only).
++// Level 3: also DBUF slices and PW1 (i915 suspend, without its CDCLK and
++// combo PHY uninit: most experimental).
++static const uint32_t kPwCtl2 = 0x45404, kDcStateEn = 0x45504, kFuseStatus = 0x42000;
++static const uint32_t kDbufCtl[2] = { 0x45008, 0x44FE8 };   // DBUF_CTL_S1/S2: bit 31 request, bit 30 state
++static const uint32_t kTransConf[3] = { 0x70008, 0x71008, 0x72008 };   // TRANSCONF A/B/C, bit 31 enable
++static inline uint32_t pwReq(uint32_t idx) { return 2u << (2 * idx); }
++static inline uint32_t pwState(uint32_t idx) { return 1u << (2 * idx); }
++
++void S0ixStandby::dispPwSleep()
++{
++	dispPwApplied = false;
++	dispPwReleased = dispPwDbufReleased = dispPwStuck = 0;
++	dispPwCtl2Before = dispPwCtl2Halt = 0;
++	if (lastSleepType != kSleepTypeDeepIdleGpu) { dispPwResult = 4; return; }
++	const DispState &d = dispAtSleep;
++	if (!d.valid) { dispPwResult = 3; return; }
++	if (!(d.reg[kDispDcEn] & 8)) { dispPwResult = 2; return; }   // macOS hasn't put the display core down
++	uint16_t cmd = gpuDev->configRead16(kIOPCIConfigCommand);
++	bool enabled = false;
++	if (!(cmd & kIOPCICommandMemorySpace)) {
++		gpuDev->configWrite16(kIOPCIConfigCommand, (UInt16)(cmd | kIOPCICommandMemorySpace));
++		enabled = true;
++	}
++	uint32_t ctl2 = gpuRead(kPwCtl2), dc = gpuRead(kDcStateEn);
++	if (ctl2 == 0xFFFFFFFF || dc == 0xFFFFFFFF) {
++		dispPwResult = 3;
++		if (enabled) gpuDev->configWrite16(kIOPCIConfigCommand, cmd);
++		return;
++	}
++	dispPwCtl2Before = ctl2;
++	dispPwDcEn = dc;
++	for (int i = 0; i < 3; i++) dispPwTrans[i] = gpuRead(kTransConf[i]);
++	// Wells to release, in order. A pipe whose transcoder is still enabled
++	// (e.g. an external screen) keeps its well, and pipes B/C keep PW2.
++	uint32_t order[5], n = 0;
++	const bool bOn = (dispPwTrans[1] & 0x80000000u) && dispPwTrans[1] != 0xFFFFFFFF;
++	const bool cOn = (dispPwTrans[2] & 0x80000000u) && dispPwTrans[2] != 0xFFFFFFFF;
++	const bool aOn = (dispPwTrans[0] & 0x80000000u) && dispPwTrans[0] != 0xFFFFFFFF;
++	if (!cOn) order[n++] = 7;
++	if (!bOn) order[n++] = 6;
++	if (dispPwLevel >= 2 && !aOn) order[n++] = 5;
++	if (!bOn && !cOn) order[n++] = 1;
++	if (dispPwLevel >= 3 && !aOn && !bOn && !cOn) order[n++] = 0;
++	uint32_t want = 0;
++	for (uint32_t i = 0; i < n; i++) want |= pwReq(order[i]);
++	if (!(ctl2 & want)) {
++		dispPwResult = 5;
++		if (enabled) gpuDev->configWrite16(kIOPCIConfigCommand, cmd);
++		return;
++	}
++	gpuWrite(kDcStateEn, dc & ~0xBu);   // DC states off while the wells change (i915 order)
++	for (uint32_t i = 0; i < n; i++) {
++		const uint32_t idx = order[i];
++		if (idx == 0 && dispPwLevel >= 3) {
++			// DBUF off before PW1 (gen9_dbuf_disable in icl_display_core_uninit).
++			for (int sl = 0; sl < 2; sl++) {
++				uint32_t v = gpuRead(kDbufCtl[sl]);
++				if (v == 0xFFFFFFFF || !(v & 0x80000000u)) continue;
++				gpuWrite(kDbufCtl[sl], v & ~0x80000000u);
++				gpuPoll(kDbufCtl[sl], 0x40000000u, 0, 100);
++				dispPwDbufReleased |= 1u << sl;
++			}
++		}
++		if (!(ctl2 & pwReq(idx))) continue;
++		ctl2 &= ~pwReq(idx);
++		gpuWrite(kPwCtl2, ctl2);
++		dispPwReleased |= pwReq(idx);
++		if (!gpuPoll(kPwCtl2, pwState(idx), 0, 1000)) dispPwStuck |= pwState(idx);
++	}
++	gpuWrite(kDcStateEn, dc);   // as macOS left it (DC9)
++	dispPwCtl2Halt = gpuRead(kPwCtl2);
++	if (enabled) gpuDev->configWrite16(kIOPCIConfigCommand, cmd);
++	dispPwApplied = dispPwReleased || dispPwDbufReleased;
++	dispPwResult = 1;
++}
++
++void S0ixStandby::dispPwWake()
++{
++	if (!dispPwApplied) return;
++	dispPwApplied = false;
++	dispPwWakeFail = 0;
++	if (!dispAtWake.valid) { dispPwResult = 6; return; }   // config space changed: the display was reset anyway
++	uint16_t cmd = gpuDev->configRead16(kIOPCIConfigCommand);
++	bool enabled = false;
++	if (!(cmd & kIOPCICommandMemorySpace)) {
++		gpuDev->configWrite16(kIOPCIConfigCommand, (UInt16)(cmd | kIOPCICommandMemorySpace));
++		enabled = true;
++	}
++	uint32_t dc = gpuRead(kDcStateEn);
++	if (dc != 0xFFFFFFFF) gpuWrite(kDcStateEn, dc & ~0xBu);   // DC9 off before power-up (bxt_disable_dc9)
++	static const uint32_t up[5] = { 0, 1, 5, 6, 7 };
++	for (int i = 0; i < 5; i++) {
++		const uint32_t idx = up[i];
++		if (!(dispPwReleased & pwReq(idx))) continue;
++		uint32_t v = gpuRead(kPwCtl2);
++		if (v == 0xFFFFFFFF) { dispPwWakeFail |= pwReq(idx); continue; }
++		gpuWrite(kPwCtl2, v | pwReq(idx));
++		if (!gpuPoll(kPwCtl2, pwState(idx), pwState(idx), 1000)) dispPwWakeFail |= pwState(idx);
++		const uint32_t fuse = 1u << (26 - idx);
++		if (!gpuPoll(kFuseStatus, fuse, fuse, 1000)) dispPwWakeFail |= 0x10000u << idx;
++		if (idx == 0) {
++			for (int sl = 0; sl < 2; sl++) {
++				if (!(dispPwDbufReleased & (1u << sl))) continue;
++				uint32_t b = gpuRead(kDbufCtl[sl]);
++				if (b == 0xFFFFFFFF) continue;
++				gpuWrite(kDbufCtl[sl], b | 0x80000000u);
++				if (!gpuPoll(kDbufCtl[sl], 0x40000000u, 0x40000000u, 100)) dispPwWakeFail |= 0x01000000u << sl;
++			}
++		}
++	}
++	gpuWrite(kDcStateEn, dispPwDcEn);   // back to what macOS set before the halt
++	dispPwCtl2Wake = gpuRead(kPwCtl2);
++	if (enabled) gpuDev->configWrite16(kIOPCIConfigCommand, cmd);
++	dispPwCount++;
++}
++
+ // Which DMC image is in program RAM. Known only for Tiger Lake (CPU model
+ // 0x8C/0x8D; issue #3, WhateverXe #157): Apple's TGL framebuffer loads its
+ // built-in image (program[0] 0x0b004040, SSP base 0x6fc0); Intel's
+@@ -596,6 +726,19 @@ void S0ixStandby::publishDisplay()
+ 	}
+ 	dispFormat(now, buf, sizeof(buf));
+ 	setProperty("Display power now", buf);
++	if (dispPwLevel) {
++		static const char *const kDispPwName[] = {
++			"off", "released", "skipped: display core still up (no DC9)", "skipped: iGPU not accessible",
++			"skipped: not a Deep Idle sleep", "nothing to release", "not restored: iGPU config changed",
++		};
++		char pw[320];
++		snprintf(pw, sizeof(pw), "level %u, last: %s; CTL2 0x%08x -> 0x%08x at halt -> 0x%08x at wake; released 0x%04x, DBUF 0x%x, "
++		         "stuck on 0x%04x, wake failures 0x%08x; TRANSCONF A/B/C 0x%08x 0x%08x 0x%08x; %u sleeps",
++		         dispPwLevel, kDispPwName[dispPwResult < 7 ? dispPwResult : 0], dispPwCtl2Before, dispPwCtl2Halt, dispPwCtl2Wake,
++		         dispPwReleased, dispPwDbufReleased, dispPwStuck, dispPwWakeFail,
++		         dispPwTrans[0], dispPwTrans[1], dispPwTrans[2], dispPwCount);
++		setProperty("Display power wells for halt", pw);
++	}
+ 	if (refclkWA) {
+ 		static const char *const kRefclkName[] = {
+ 			"waiting for a sleep", "set at sleep, cleared at wake",
+diff --git a/S0ixStandby/S0ixStandby.cpp b/S0ixStandby/S0ixStandby.cpp
+index d94bdc3..65c95c7 100644
+--- a/S0ixStandby/S0ixStandby.cpp
++++ b/S0ixStandby/S0ixStandby.cpp
+@@ -378,6 +378,9 @@ bool S0ixStandby::start(IOService *provider)
+ 	// (HDA power gating for S0i3.0, brandonedley #7); needs -s0ixhdapm.
+ 	{ uint32_t v = 0; if (PE_parse_boot_argn("s0ixhdapg", &v, sizeof(v))) { hdaPgValue = v; hdaPgSet = true; } }
+ 	refclkWA = bootArg("-s0ixrefclk");
++	// -s0ixdisppw = level 2; s0ixdisppw=1..3 picks the level.
++	if (bootArg("-s0ixdisppw")) dispPwLevel = 2;
++	{ uint32_t v = 0; if (PE_parse_boot_argn("s0ixdisppw", &v, sizeof(v)) && v <= 3) dispPwLevel = v; }
+ 	acNoRtc = bootArg("-s0ixacnortc");
+ 	ecWake = bootArg("-s0ixecwake");
+ 	uint32_t fn = 0;
+@@ -2341,6 +2344,10 @@ void S0ixStandby::onSleep()
+ 		gpuSkipForDriver = gpuReset && !gpuResetForced && gpuDriverKeepsState();
+ 		gpuSleep();
+ 		dispCapture(dispAtSleep, nullptr);
++		if (dispPwLevel) {
++			dispPwSleep();
++			if (dispPwApplied) dispCapture(dispAtSleep, nullptr);   // report the halt state
++		}
+ 		if (refclkWA) refclkSleep();
+ 	}
+ 	// Drivers (and IOPCIFamily's D3 transition) are done by now.
+@@ -2428,6 +2435,7 @@ void S0ixStandby::onWake()
+ 	if (gpuMMIO) {
+ 		dispCapture(dispAtWake, &dispAtSleep);
+ 		if (refclkWA) refclkWake();
++		if (dispPwLevel) dispPwWake();
+ 		gpuWake();
+ 	}
+ 	wifiPmcsrWake = wifiDev ? wifiDev->configRead16(wifiPmCap + 4) : 0xFFFF;
+diff --git a/S0ixStandby/S0ixStandby.hpp b/S0ixStandby/S0ixStandby.hpp
+index c07b998..25f77c3 100644
+--- a/S0ixStandby/S0ixStandby.hpp
++++ b/S0ixStandby/S0ixStandby.hpp
+@@ -238,6 +238,17 @@ private:
+ 	uint32_t refclkCount {0}, refclkReadback {0};
+ 	void refclkSleep();
+ 	void refclkWake();
++	// -s0ixdisppw[=level] (T14 Gen 4 experiment): release the display power
++	// wells macOS's display path leaves requested (PWR_WELL_CTL2) for the
++	// Deep Idle halt, as i915 does, and request them again at wake.
++	uint32_t dispPwLevel {0};                // 0 off, 1 unused wells, 2 + pipe A, 3 + DBUF and PW1
++	uint8_t dispPwResult {0};                // 0 off, 1 done, 2 display core up, 3 not accessible, 4 not Deep Idle, 5 nothing to release, 6 not restored (config lost)
++	bool dispPwApplied {false};
++	uint32_t dispPwReleased {0}, dispPwDbufReleased {0}, dispPwStuck {0}, dispPwWakeFail {0};
++	uint32_t dispPwCtl2Before {0}, dispPwCtl2Halt {0}, dispPwCtl2Wake {0}, dispPwDcEn {0};
++	uint32_t dispPwTrans[3] {}, dispPwCount {0};
++	void dispPwSleep();
++	void dispPwWake();
+ 	void recordGPU();
+ 	void cleanNvram();
+ 

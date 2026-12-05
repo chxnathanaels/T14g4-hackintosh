@@ -1,0 +1,42 @@
+name: Build S0ixStandby 0.6.19 + -s0ixdisppw (display power wells off for the Deep Idle halt)
+on:
+  push:
+    branches: [s0ix-disppw]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        path: self
+    - name: Checkout S0ixStandby (labrouss, pinned 0.6.19)
+      uses: actions/checkout@v4
+      with:
+        repository: labrouss/S0ixStandby
+        ref: c951df4e9ed87eaaf9e06bf138986e79d9c5ae6d
+        fetch-depth: 0
+        path: src
+    - name: Apply patch
+      working-directory: src
+      run: git apply --verbose ../self/s0ix-disppw.patch
+    - name: Build
+      working-directory: src
+      run: |
+        git clone --depth 1 https://github.com/acidanthera/MacKernelSDK
+        make dist
+        BIN=build/Release/S0ixStandby.kext/Contents/MacOS/S0ixStandby
+        file "$BIN"
+        plutil -lint build/Release/S0ixStandby.kext/Contents/Info.plist
+        if nm -u "$BIN" | grep -E '___cxa_atexit|___dso_handle|_atexit$'; then echo "bad imports"; exit 1; fi
+        strings -a "$BIN" | grep -E "s0ixdisppw|Display power wells for halt"
+    - name: Commit result
+      run: |
+        mkdir -p self/out && rm -rf self/out/*
+        cd src/build/Release && ditto -c -k --keepParent S0ixStandby.kext "$GITHUB_WORKSPACE/self/out/S0ixStandby-0.6.19-disppw.zip"
+        cd "$GITHUB_WORKSPACE/src" && echo "labrouss/S0ixStandby $(git log -1 --format='%h %s') + s0ix-disppw.patch" > ../self/BUILT_FROM.txt
+        cd "$GITHUB_WORKSPACE/self" && git config user.name ci && git config user.email ci@users.noreply.github.com
+        git add -A out BUILT_FROM.txt && git commit -m "Built S0ixStandby disppw [skip ci]" && git push
