@@ -17,7 +17,7 @@ jobs:
       uses: actions/checkout@v4
       with:
         repository: acidanthera/IntelMausi
-        ref: 3797f58
+        ref: 3797f585c508788383e8fdec57f87bc1c2574b97
         fetch-depth: 0
         path: src
     - name: Checkout MacKernelSDK
