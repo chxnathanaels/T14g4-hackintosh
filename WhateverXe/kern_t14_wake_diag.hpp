@@ -120,9 +120,9 @@ static void note(uint32_t fbIndex,uint32_t state,uint32_t result,uint32_t stage,
     h.prepDriver=probe.prepDriver;h.prepFlags=probe.prepFlags;h.prepDDI=probe.prepDDI;h.prepPipe=probe.prepPipe;
     uint64_t now;clock_get_uptime(&now);absolutetime_to_nanoseconds(now,&now);h.uptimeMs=now/1000000ULL;
     memcpy(primary,&h,sizeof(h));
-    primaryLen=appendKeys(primary,sizeof(h),primaryMax,primaryKeys,arraySize(primaryKeys));
+    primaryLen=appendKeys(primary,sizeof(h),primaryMax,primaryKeys,arrsize(primaryKeys));
     reinterpret_cast<Header *>(primary)->size=static_cast<uint16_t>(primaryLen);
-    powerLen=appendKeys(power,0,powerMax,powerKeys,arraySize(powerKeys));
+    powerLen=appendKeys(power,0,powerMax,powerKeys,arrsize(powerKeys));
     const bool arm=!armed;
     if(arm){armed=true;armedIndex=fbIndex;armedSuccesses=successes[fbIndex];}
     IOLockUnlock(lock);
