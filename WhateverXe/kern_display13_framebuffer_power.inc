@@ -6,6 +6,7 @@
 uint32_t XE::wrapDisplay13SetPowerState(IOService *fb,uint32_t state) {
     bool notifyWake=false;
     bool nativePowerOn=false;
+    uint32_t diagStage=0,diagStatus=0;
     recordDSIClient(fb,9,state,UINT32_MAX);
     // Subscribers can re-enter clients. Serialize this transport's callback,
     // without holding its FB mutex across notifications.
@@ -80,11 +81,12 @@ uint32_t XE::wrapDisplay13SetPowerState(IOService *fb,uint32_t state) {
                 return callbackXE->dsiNativeWriterHooksReady && dsiNativeUpdateAllowed(fb) ? kIOReturnSuccess : kIOReturnNotReady;
             }
         }
-        if(state==2 && !prepareDisplay13Wake(fb))return kIOReturnNotReady;
+        if(state==2 && !prepareDisplay13Wake(fb)){diagStage=T14WakeDiag::StagePrepare;return kIOReturnNotReady;}
         const bool enteringWake=state==2 && callbackXE->ownedDisplay13Framebuffer(fb) &&
             Display13FBMemory::field<uint32_t>(fb,0x4284)!=2;
         const auto status=FunctionCast(wrapDisplay13SetPowerState,callbackXE->orgDSIAttributes[2])(fb,state);
         nativePowerOn=enteringWake && status==kIOReturnSuccess;
+        if(status!=kIOReturnSuccess){diagStage=T14WakeDiag::StageNative;diagStatus=status;}
         return status;
     }();
     // Preserve the notification obligation across a failed TC handshake or
@@ -103,7 +105,7 @@ uint32_t XE::wrapDisplay13SetPowerState(IOService *fb,uint32_t state) {
     }
     if(result==kIOReturnSuccess && state==2 && (notifyWake || callbackXE->dsiSystemWakeNotify || nativeWake)) {
         if(callbackXE->finishDisplay13SystemWake(fb,nativePowerOn))callbackXE->dsiSystemWakeNotify=false;
-        else result=kIOReturnNotReady;
+        else {result=kIOReturnNotReady;diagStage=T14WakeDiag::StageFinish;}
     } else if(result==kIOReturnSuccess && state==2 && busy && callbackXE->dsiPowerOffNotified) {
         // Display-only doze has no system DidWake obligation. Pair its off
         // notification only after the DSI path is usable again.
@@ -115,6 +117,10 @@ uint32_t XE::wrapDisplay13SetPowerState(IOService *fb,uint32_t state) {
     }
     if(busy && state==2 && result==kIOReturnSuccess)__atomic_store_n(&callbackXE->dsiWakeIncomplete,0U,__ATOMIC_RELEASE);
     recordDSIClient(fb,9,state,result);
+    if(!busy && state==2 && fb && fb->getMetaClass()->getClassSize()>=0x4B90 &&
+       !strcmp(fb->getMetaClass()->getClassName(),"AppleIntelFramebuffer"))
+        T14WakeDiag::note(Display13FBMemory::field<uint32_t>(fb,0x1DC),state,result,diagStage,diagStatus,
+            Display13FBMemory::field<uint32_t>(fb,0x4284));
     return result;
 }
 

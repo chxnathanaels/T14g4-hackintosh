@@ -50,6 +50,7 @@
 #include "kern_display13_fb_memory.hpp"
 #include "kern_display13_handoff.hpp"
 #include "kern_tgl_edp_handoff.hpp"
+#include "kern_t14_wake_diag.hpp"
 
 namespace {
 enum TGLBootPhase : unsigned { Unseen, Available, Checking, Retained, Finished };
@@ -11089,30 +11090,31 @@ static bool display13RetainedEngine(bool repair) {
 bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
     auto &c=display13FBPower;
     uint64_t record[32] {},cold[12] {};Display13Power::Result result;
+    T14WakeDiag::probe.restoreStatus=UINT32_MAX;
     if(power!=c.power || !c.controller || !callbackXE->display13FBLifecycleHooksReady ||
        !c.bridge.begun || c.bridge.state.faulted || c.clockFaulted ||
-       !Display13Power::objectAssociations(power,0x80,c.controller,0x1C20))return false;
+       !Display13Power::objectAssociations(power,0x80,c.controller,0x1C20)){T14WakeDiag::probe.restoreExit=__LINE__;return false;}
     // Serialize against hotplug/port work. Try-close while holding the owner
     // lock: another native callback may own the gate and be waiting for us.
     auto loop=c.workLoop;
     if(!loop || Display13FBMemory::field<IOWorkLoop *>(c.controller,0xE00)!=loop ||
-       !callbackXE->adlnWorkLoopInGate || !callbackXE->adlnWorkLoopTryClose || !callbackXE->adlnWorkLoopOpen)return false;
+       !callbackXE->adlnWorkLoopInGate || !callbackXE->adlnWorkLoopTryClose || !callbackXE->adlnWorkLoopOpen){T14WakeDiag::probe.restoreExit=__LINE__;return false;}
     struct Gate {
         IOWorkLoop *loop;mach_vm_address_t open;bool acquired;
         ~Gate(){if(acquired)reinterpret_cast<void (*)(IOWorkLoop *)>(open)(loop);}
     } gate{loop,callbackXE->adlnWorkLoopOpen,false};
     if(!reinterpret_cast<bool (*)(const IOWorkLoop *)>(callbackXE->adlnWorkLoopInGate)(loop)) {
         gate.acquired=reinterpret_cast<bool (*)(IOWorkLoop *)>(callbackXE->adlnWorkLoopTryClose)(loop);
-        if(!gate.acquired)return false;
+        if(!gate.acquired){T14WakeDiag::probe.restoreExit=__LINE__;return false;}
     }
     Display13FBBootIO io{c.map};
     const auto driver=io.read(Display13Power::Driver);
-    if(driver==UINT32_MAX)return false;
+    if(driver==UINT32_MAX){T14WakeDiag::probe.restoreExit=__LINE__;return false;}
     // The donor also restores from its low-power exit with waking=false.
     // Hardware state, not that hint, determines whether shared state was lost.
     const bool lost=!(driver&3) || c.bridge.state.suspended;
     if(!lost && !c.restorePending && c.engineEnabled && !c.clockStopped)
-        return display13RetainedEngine(true);
+        {const bool kept=display13RetainedEngine(true);T14WakeDiag::probe.restoreExit=kept?0:__LINE__;return kept;}
     if(lost && !c.restorePending) {
         c.firmwareLink=nullptr;c.firmwarePlane={};
         ++c.restoreEpoch;c.restorePending=true;
@@ -11135,9 +11137,9 @@ bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
         if(!c.restorePending || c.transcoders.dsi0Pipe>=3)return true;
         constexpr uint32_t reg=0x6B094;
         const auto before=io.read(reg);cold[2]=before;
-        if(before==UINT32_MAX)return false;
+        if(before==UINT32_MAX){T14WakeDiag::probe.restoreExit=__LINE__;return false;}
         if(!(before&1)) {
-            if(ddi&3)return false;
+            if(ddi&3){T14WakeDiag::probe.restoreExit=__LINE__;return false;}
             *reinterpret_cast<volatile uint32_t *>(c.map->getVirtualAddress()+reg)=before|1;
         }
         cold[3]=io.read(reg);return cold[3]!=UINT32_MAX && (cold[3]&1);
@@ -11172,6 +11174,8 @@ bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
     display13FBPowerRecord(record,9,waking,result);
     adlnPublishPowerRecord("N97FBPowerRestore",record);
     IORegistryEntry::getRegistryRoot()->setProperty("WEXDisplay13SharedResume",cold,sizeof(cold));
+    T14WakeDiag::probe.restoreStatus=static_cast<uint32_t>(result.status);
+    T14WakeDiag::probe.restoreExit=ready?0:__LINE__;
     return ready;
 }
 
@@ -11219,10 +11223,18 @@ bool XE::prepareDisplay13Wake(IOService *fb) {
             connected=sde==UINT32_MAX || north==UINT32_MAX || port.legacyHPD(sde) || port.altHPD(sde,north);
         }
     }
+    // bit0 needed, bit1 ready, bit2 connected, bit3 ports ok, bit4 pipe bound, bit5 restorePending,
+    // bit6 suspended, bit7 engineEnabled, bit8 clockStopped, bit9 restore skipped (not needed)
+    T14WakeDiag::probe.prepDriver=driver;T14WakeDiag::probe.prepDDI=ddi;T14WakeDiag::probe.prepPipe=pipe;
+    T14WakeDiag::probe.prepFlags=(needed?1U:0)|(ready?2U:0)|(connected?4U:0)|(pipe<3?16U:0)|
+        (c.restorePending?32U:0)|(c.bridge.state.suspended?64U:0)|(c.engineEnabled?128U:0)|(c.clockStopped?256U:0)|
+        (!needed?512U:0);
     IOLockUnlock(c.lock);
     // A disconnected peer must reach native probing/teardown, not prevent
     // every other FB from waking. Only this output's live TC link is required.
-    return ready && (!connected || restoreDisplay13Ports(controller,ddi));
+    const bool portsOk=!ready || !connected || restoreDisplay13Ports(controller,ddi);
+    if(portsOk)T14WakeDiag::probe.prepFlags|=8U;
+    return ready && portsOk;
 }
 
 void XE::wrapAlderLakeNPowerRestore(void *power,bool waking) {
