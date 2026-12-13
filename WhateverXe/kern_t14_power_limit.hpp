@@ -91,9 +91,13 @@ static uint64_t withWatts(uint64_t v,uint32_t watts) {
 static int onBattery() {
     int mode=2;
     if(auto m=IOService::serviceMatching("IOPMPowerSource")) {
-        if(auto s=IOService::copyMatchingService(m)) {
-            if(auto b=OSDynamicCast(OSBoolean,s->getProperty("ExternalConnected")))mode=b->isTrue()?1:0;
-            s->release();
+        if(auto it=IOService::getMatchingServices(m)) {
+            while(auto o=it->getNextObject()) {
+                auto s=OSDynamicCast(IOService,o);
+                auto b=s?OSDynamicCast(OSBoolean,s->getProperty("ExternalConnected")):nullptr;
+                if(b){mode=b->isTrue()?1:0;break;}
+            }
+            it->release();
         }
         m->release();
     }
@@ -114,7 +118,7 @@ static void tick(thread_call_param_t,thread_call_param_t) {
                 *limitHi=static_cast<uint32_t>(want>>32);
                 ++writes;
             }
-            lastMode=mode;
+            lastMode=static_cast<uint32_t>(mode);
         }
         publish();
     }
