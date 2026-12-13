@@ -51,6 +51,7 @@
 #include "kern_display13_handoff.hpp"
 #include "kern_tgl_edp_handoff.hpp"
 #include "kern_t14_wake_diag.hpp"
+#include "kern_t14_power_limit.hpp"
 
 namespace {
 enum TGLBootPhase : unsigned { Unseen, Available, Checking, Retained, Finished };
@@ -4047,6 +4048,7 @@ static bool t14ECPublished(void *,void *,IOService *service,IONotifier *) {
 }
 
 void XE::init() {
+    T14PowerLimit::start();
     {
         uint32_t ec=0;
         if(PE_parse_boot_argn("wexecnt",&ec,sizeof(ec)) && ec) {
