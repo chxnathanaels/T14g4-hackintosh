@@ -16688,6 +16688,71 @@ struct TGLFatalLogStorage {
 static TGLFatalLogStorage tglFatalLogStorage;
 static void tglHostCSBFatal(const char *reason,const uint32_t *entry,void *failedStreamer=nullptr);
 
+// T14G4: rolling CSB history. tglHost.csb[] keeps only the FIRST 1024 events of
+// a boot, so a fatal after that has no history. Keep the LAST 32 events, with
+// the native exec-list banks (context IDs) before and after each handler.
+// Bank layout from IGHardwareCommandStreamer5: active index +0x50, banks at
+// +0x30+bank*16, two work items per bank; item->context->+0x7C is the ID that
+// ContextStatusBufferValidate compares against (entry[1]>>5)&0x7FF.
+struct TGLCSBRingEntry {
+ uint64_t raw;uint32_t seq;uint16_t flags;uint8_t engine,kind,handler,activeBefore,activeAfter;
+ uint16_t before[4],after[4];volatile uint32_t ready;
+};
+static TGLCSBRingEntry tglCSBRing[32];
+static uint32_t tglCSBRingCount,tglCSBStaleSkips;
+static bool tglCSBStaleSkip;
+static uint16_t tglCSBSlotID(const uint8_t *s,unsigned bank,unsigned slot) {
+ auto item=*reinterpret_cast<uint8_t *const *>(s+0x30+bank*16+slot*8);
+ if (!item) return 0xFFFF;
+ auto ctx=*reinterpret_cast<uint8_t *const *>(item);
+ if (!ctx) return 0xFFFE;
+ return static_cast<uint16_t>(*reinterpret_cast<const uint32_t *>(ctx+0x7C)&0x7FF);
+}
+static void tglCSBBanks(const uint8_t *s,uint16_t out[4]) {
+ for (unsigned b=0;b<2;++b) for (unsigned k=0;k<2;++k) out[b*2+k]=tglCSBSlotID(s,b,k);
+}
+static TGLCSBRingEntry *tglCSBRingBegin(const uint8_t *s,unsigned engine,uint64_t raw,uint8_t kind,uint8_t handler,uint16_t flags) {
+ const auto n=__sync_fetch_and_add(&tglCSBRingCount,1);
+ auto &e=tglCSBRing[n%arrsize(tglCSBRing)];
+ __atomic_store_n(&e.ready,0,__ATOMIC_RELEASE);
+ e.raw=raw;e.seq=n;e.flags=flags;e.engine=engine;e.kind=kind;e.handler=handler;
+ e.activeBefore=static_cast<uint8_t>(*reinterpret_cast<const uint32_t *>(s+0x50));e.activeAfter=0xFF;
+ tglCSBBanks(s,e.before);for (auto &x:e.after) x=0xFFFD;
+ __atomic_store_n(&e.ready,1,__ATOMIC_RELEASE);return &e;
+}
+static void tglCSBRingEnd(TGLCSBRingEntry *e,const uint8_t *s) {
+ if (!e) return;
+ e->activeAfter=static_cast<uint8_t>(*reinterpret_cast<const uint32_t *>(s+0x50));tglCSBBanks(s,e->after);
+}
+static void tglCSBRingMark(void *streamer,uint8_t kind) {
+ auto s=static_cast<const uint8_t *>(streamer);
+ auto descriptor=s ? *reinterpret_cast<uint8_t *const *>(s+0x28) : nullptr;
+ if (descriptor) tglCSBRingEnd(tglCSBRingBegin(s,descriptor[0],0,kind,0,0),s);
+}
+static size_t tglCSBRingDump(char *out,size_t size,unsigned keep) {
+ const auto total=__atomic_load_n(&tglCSBRingCount,__ATOMIC_ACQUIRE);
+ const unsigned have=total<arrsize(tglCSBRing) ? total : arrsize(tglCSBRing);
+ if (keep>have) keep=have;
+ int n=snprintf(out,size," t14hist(total=%u skips=%u newest-first)=",total,tglCSBStaleSkips);
+ if (n<0 || static_cast<size_t>(n)>=size) return 0;
+ size_t used=n;
+ for (unsigned i=0;i<keep;++i) {
+  const auto &e=tglCSBRing[(total-1-i)%arrsize(tglCSBRing)];
+  if (!__atomic_load_n(&e.ready,__ATOMIC_ACQUIRE)) continue;
+  n=snprintf(out+used,size-used,"%u:e%u k%u h%x f%x r%llx a%u>%u %x,%x,%x,%x>%x,%x,%x,%x;",
+   e.seq,e.engine,e.kind,e.handler,e.flags,e.raw,e.activeBefore,e.activeAfter,
+   e.before[0],e.before[1],e.before[2],e.before[3],e.after[0],e.after[1],e.after[2],e.after[3]);
+  if (n<0 || static_cast<size_t>(n)>=size-used) break;
+  used+=n;
+ }
+ return used;
+}
+static bool tglCSBRingSerialize(void *,void *,OSSerialize *serializer) {
+ uint32_t out[3] {1,tglCSBRingCount,tglCSBStaleSkips};
+ auto data=OSData::withBytes(out,sizeof(out));if (!data) return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
+
 namespace {
 // r90 opt-in intake integration. The native scheduler owns serialization and
 // context lifetimes. This code neither manufactures completion nor rewrites
@@ -16901,6 +16966,10 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
   if (data) {root->setProperty("TGLCSB12Live",data);data->release();}
   auto modes=OSSerializer::forTarget(nullptr,tglCSBModeSerialize);
   if (modes) {root->setProperty("TGLCSBModeAtInit",modes);modes->release();}
+  tglCSBStaleSkip=checkKernelArgument("-wex-csb-stale-skip");
+  root->setProperty("T14CSBStaleSkipEnabled",tglCSBStaleSkip);
+  auto hist=OSSerializer::forTarget(nullptr,tglCSBRingSerialize);
+  if (hist) {root->setProperty("T14CSBRing",hist);hist->release();}
  }
  tglCSB12Enabled=ok;patcher.clearError();return ok;
 }
@@ -16920,8 +16989,9 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
  }
  return ok;
 }
-void XE::wrapTGLCSBWake(void *streamer) { tglCSBInitialize(streamer); }
+void XE::wrapTGLCSBWake(void *streamer) { tglCSBRingMark(streamer,0xF0);tglCSBInitialize(streamer); }
 void XE::wrapTGLCSBReset(void *streamer) {
+ tglCSBRingMark(streamer,0xF1);
  tglCSBInitialize(streamer);
  FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(streamer);
 }
@@ -16959,7 +17029,26 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    case TGLCSB::Handler::NewQueue: handler=1;break;
    case TGLCSB::Handler::ElementSwitch: handler=2;break;
    case TGLCSB::Handler::ActiveToIdle: handler=3;break;
-   default: return false;
+   default: break;
+  }
+  auto ring=tglCSBRingBegin(io.streamer,io.engine,sample.raw,static_cast<uint8_t>(event.kind),
+   static_cast<uint8_t>(handler),static_cast<uint16_t>(entry.flags));
+  if (handler==4) return false;
+  if (handler==3 && tglCSBStaleSkip) {
+   // T14G4 opt-in (-wex-csb-stale-skip): the native validator panics (EL-null)
+   // when the active bank is empty. If the completed context is not tracked in
+   // EITHER bank, its work was already retired: drop only this completion.
+   // If the ID is in the other bank (a real bank desync), keep the native fatal.
+   const auto active=*reinterpret_cast<uint32_t *>(io.streamer+0x50);
+   if (active<2 && !*reinterpret_cast<void **>(io.streamer+0x30+active*16)) {
+    const uint16_t id=(entry.identity>>5)&0x7FF;
+    const unsigned other=1-active;
+    if (tglCSBSlotID(io.streamer,other,0)!=id && tglCSBSlotID(io.streamer,other,1)!=id) {
+     __sync_fetch_and_add(&tglCSBStaleSkips,1);
+     ring->handler=0x83;tglCSBRingEnd(ring,io.streamer);
+     ++engine.consumed;return true;
+    }
+   }
   }
   // Original validators still run inside handlers. No manufactured legacy
   // flags, forced bank promotion, or pretend completion for unsupported waits.
@@ -16978,6 +17067,7 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    }
   }
   tglCSBMethods[handler](streamer,&entry);
+  tglCSBRingEnd(ring,io.streamer);
   if (record) {
    // Existing fixed history: native return and resulting banks, no MMIO/wait.
    uint64_t banks[12];tglHostBanks(io.streamer,banks);
@@ -17602,6 +17692,15 @@ void XE::wrapTGLHostCSB(void *streamer,uint32_t *entry,uint32_t *index) {
 // Preserve failure, enriching the persisted panic rather than suppressing it.
 static void tglHostCSBFatal(const char *reason,const uint32_t *entry,void *failedStreamer) {
  if(!tglFatalLogStorage.claim())PANIC("igfx","concurrent CSB fatal: %s entry=%x:%x",reason,entry?entry[1]:0,entry?entry[0]:0);
+ // T14G4: put the rolling history right after the reason, ahead of the long
+ // first-N fields, so it survives panic-text truncation. Claimed: single writer.
+ static char t14Reason[3400];
+ {
+  int n=snprintf(t14Reason,sizeof(t14Reason),"%s",reason ? reason : "");
+  size_t used=(n<0) ? 0 : (static_cast<size_t>(n)<sizeof(t14Reason) ? n : sizeof(t14Reason)-1);
+  if (used<sizeof(t14Reason)-1) tglCSBRingDump(t14Reason+used,sizeof(t14Reason)-used,16);
+  reason=t14Reason;
+ }
  uint64_t before=0,writes=0,immediate=0,finalBad=0;
  for (uint32_t i=0;i<tglHost.maps && i<arrsize(tglHost.map);++i) {
   const auto &r=tglHost.map[i];if (!__atomic_load_n(&r.ready,__ATOMIC_ACQUIRE)) continue;
