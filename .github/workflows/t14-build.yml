@@ -37,6 +37,6 @@ jobs:
           mkdir -p out && rm -rf out/*
           cp -R build/RELEASE/WhateverXe.kext out/
           if [ -d build/RELEASE/AppleIntelTGLCompat.kext ]; then cp -R build/RELEASE/AppleIntelTGLCompat.kext out/; fi
-          (cd out && ditto -c -k --keepParent WhateverXe.kext WhateverXe-0.9.0-T14G4-csbhist.zip)
+          (cd out && ditto -c -k --keepParent WhateverXe.kext WhateverXe-0.9.0-T14G4-csbhist2.zip)
           git config user.name ci && git config user.email ci@users.noreply.github.com
           git add -f out && git commit -m "Built kexts [skip ci]" && git push

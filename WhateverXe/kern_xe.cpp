@@ -16747,6 +16747,38 @@ static size_t tglCSBRingDump(char *out,size_t size,unsigned keep) {
  }
  return used;
 }
+// T14G4 opt-in (-wex-hang-panic): a GPU stall without a panic leaves no trace.
+// Once a second, check whether any engine still has work in its active bank
+// while no CSB event has arrived. After kTglHangSeconds of that, panic on
+// purpose so the rolling history reaches the panic log.
+static void *tglCSBStreamers[8];
+static thread_call_t tglHangCall;
+static uint32_t tglHangLastCount,tglHangStall;
+static constexpr uint32_t kTglHangSeconds=8;
+static void tglHangArm() {
+ uint64_t deadline;
+ clock_interval_to_deadline(1000,kMillisecondScale,&deadline);
+ thread_call_enter_delayed(tglHangCall,deadline);
+}
+static void tglHangTick(thread_call_param_t,thread_call_param_t) {
+ const auto count=__atomic_load_n(&tglCSBRingCount,__ATOMIC_ACQUIRE);
+ bool busy=false;unsigned busyEngine=0xFF;uint16_t ids[4] {};
+ for (unsigned e=0;e<arrsize(tglCSBStreamers);++e) {
+  auto s=static_cast<const uint8_t *>(__atomic_load_n(&tglCSBStreamers[e],__ATOMIC_ACQUIRE));
+  if (!s) continue;
+  const auto active=*reinterpret_cast<const uint32_t *>(s+0x50);
+  if (active>1) continue;
+  if (*reinterpret_cast<void *const *>(s+0x30+active*16)) {busy=true;busyEngine=e;tglCSBBanks(s,ids);break;}
+ }
+ if (count!=tglHangLastCount || !busy) {tglHangLastCount=count;tglHangStall=0;}
+ else if (++tglHangStall>=kTglHangSeconds) {
+  static char hangReason[160];
+  snprintf(hangReason,sizeof(hangReason),"T14-hang e%u busy %us no-CSB banks %x,%x,%x,%x",
+   busyEngine,tglHangStall,ids[0],ids[1],ids[2],ids[3]);
+  tglHostCSBFatal(hangReason,nullptr);
+ }
+ tglHangArm();
+}
 static bool tglCSBRingSerialize(void *,void *,OSSerialize *serializer) {
  uint32_t out[3] {1,tglCSBRingCount,tglCSBStaleSkips};
  auto data=OSData::withBytes(out,sizeof(out));if (!data) return false;
@@ -16970,6 +17002,13 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
   root->setProperty("T14CSBStaleSkipEnabled",tglCSBStaleSkip);
   auto hist=OSSerializer::forTarget(nullptr,tglCSBRingSerialize);
   if (hist) {root->setProperty("T14CSBRing",hist);hist->release();}
+  const bool hangPanic=checkKernelArgument("-wex-hang-panic");
+  if (hangPanic && !tglHangCall) {
+   tglHangCall=thread_call_allocate_with_options(tglHangTick,nullptr,
+    THREAD_CALL_PRIORITY_KERNEL,THREAD_CALL_OPTIONS_ONCE);
+   if (tglHangCall) tglHangArm();
+  }
+  root->setProperty("T14HangPanicEnabled",hangPanic && tglHangCall);
  }
  tglCSB12Enabled=ok;patcher.clearError();return ok;
 }
@@ -17031,6 +17070,7 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    case TGLCSB::Handler::ActiveToIdle: handler=3;break;
    default: break;
   }
+  if (io.engine<arrsize(tglCSBStreamers)) __atomic_store_n(&tglCSBStreamers[io.engine],static_cast<void *>(io.streamer),__ATOMIC_RELEASE);
   auto ring=tglCSBRingBegin(io.streamer,io.engine,sample.raw,static_cast<uint8_t>(event.kind),
    static_cast<uint8_t>(handler),static_cast<uint16_t>(entry.flags));
   if (handler==4) return false;
