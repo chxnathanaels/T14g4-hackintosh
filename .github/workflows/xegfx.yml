@@ -57,10 +57,10 @@ jobs:
           D=$(dirname "$K"); rm -rf "$K"; cp -R "$N" "$K"
           codesign -s - -f "$K"; codesign -dv "$K" 2>&1 | tail -3
           P=$(dirname "$(dirname "$K")"); head -3 "$P/SHA256SUMS"
-          grep -v ' kexts/XeGfx.kext/' "$P/SHA256SUMS" > /tmp/sums
-          (cd "$P" && find kexts/XeGfx.kext -type f | sort | xargs shasum -a 256) >> /tmp/sums
-          cp /tmp/sums "$P/SHA256SUMS"; (cd "$P" && shasum -a 256 -c SHA256SUMS --quiet) && echo "package SHA256SUMS ok"
-          grep ' kexts/XeGfx.kext/' "$P/SHA256SUMS"
+          grep -v ' \./kexts/XeGfx\.kext/' "$P/SHA256SUMS" > /tmp/sums
+          (cd "$P" && find ./kexts/XeGfx.kext -type f | sort | xargs shasum -a 256) >> /tmp/sums
+          cp /tmp/sums "$P/SHA256SUMS"; (cd "$P" && shasum -a 256 -c SHA256SUMS --quiet); echo "package SHA256SUMS ok"
+          grep 'kexts/XeGfx.kext/' "$P/SHA256SUMS"
           V=$(basename "$(find rel -maxdepth 1 -type d -name 'XeGfx-*' | head -1)")
           mkdir -p dist; (cd rel && zip -qry "../dist/$V-A7A1-adlpguc.zip" "$V"); (cd dist && shasum -a 256 *.zip > "$(ls *.zip).sha256"); ls -l dist
       - name: Verify embedded firmware
