@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: macos-26
+    permissions:
+      contents: write
     env:
       XEGFX_SRC: ${{ github.workspace }}/src/xe-src
       XEGFX_KCABI: ${{ github.workspace }}/src/kcabi
@@ -13,6 +15,7 @@ jobs:
       XEGFX_JOBS: 3
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
       - name: Host
         run: sw_vers; xcrun --sdk macosx --show-sdk-path; xcrun clang --version | head -1
       - name: Sources at the pinned revisions (g15/compilar/fontes.sh)
@@ -55,9 +58,20 @@ jobs:
           codesign -s - -f "$K"; codesign -dv "$K" 2>&1 | tail -3
           V=$(basename "$(find rel -maxdepth 1 -type d -name 'XeGfx-*' | head -1)")
           mkdir -p dist; (cd rel && zip -qry "../dist/$V-A7A1-adlpguc.zip" "$V"); (cd dist && shasum -a 256 *.zip > "$(ls *.zip).sha256"); ls -l dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: xegfx-a7a1
-          path: |
-            dist/
-            xg/out/*.log
+      - name: Verify embedded firmware
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          k="xg/out/XeGfx.kext/Contents/"
+          d=open(k+"MacOS/XeGfx","rb").read()
+          for f in ("adlp_guc_70.bin","tgl_guc_70.bin","tgl_huc.bin"):
+              b=open(k+"Resources/"+f,"rb").read()
+              print(f, "name:", (f.encode()+b"\0") in d, "blob:", d.find(b)>0, hashlib.sha256(b).hexdigest()[:16])
+          PY
+      - name: Commit the kext
+        run: |
+          mkdir -p out; rm -f out/*
+          (cd xg/out && ditto -c -k --keepParent XeGfx.kext ../../out/XeGfx-0.1.3-A7A1-adlpguc.kext.zip)
+          shasum -a 256 out/*.zip | tee out/SHA256.txt
+          git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
+          git add out; git commit -q -m "Built XeGfx.kext [skip ci]"; git push -q
