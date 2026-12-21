@@ -1,4 +1,4 @@
-name: XeGfx 0.1.3 + Raptor Lake-P GuC (T14 Gen 4, A7A1)
+name: XeGfx 0.1.3 tuned for T14 Gen 4 (A7A1, display 13)
 on:
   push:
     branches: [xegfx-a7a1]
@@ -38,6 +38,32 @@ jobs:
           curl -fsSL -o src/xe-src/linux-firmware/adlp_guc_70.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/i915/adlp_guc_70.bin
           [ -f src/xe-src/linux-firmware/LICENSE.i915 ] || curl -fsSL -o src/xe-src/linux-firmware/LICENSE.i915 https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/LICENSE.i915
           ls -l src/xe-src/linux-firmware; shasum -a 256 src/xe-src/linux-firmware/*
+      - name: T14 patch (display 13 power, ADL-P DMC) and ADL-P DMC header
+        run: |
+          set -euo pipefail
+          git -C xg apply --whitespace=nowarn "$GITHUB_WORKSPACE/t14-display13.patch"
+          git -C xg diff --stat
+          curl -fsSL -o adlp_dmc.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/i915/adlp_dmc.bin
+          shasum -a 256 adlp_dmc.bin
+          python3 xg/kexts/XeGfxIntelFB/dmc/gen_dmc.py adlp_dmc.bin adlp other > xg/kexts/XeGfxIntelFB/dmc/xifb_dmc_adlp.h
+          sed -i '' 's/(linux-firmware, i915\/; license/(linux-firmware, i915\/adlp_dmc.bin; license/' xg/kexts/XeGfxIntelFB/dmc/xifb_dmc_adlp.h || true
+          head -4 xg/kexts/XeGfxIntelFB/dmc/xifb_dmc_adlp.h | cut -c1-400
+      - name: Build XeGfxIntelFB.kext, patched and unpatched
+        run: |
+          set -euo pipefail
+          export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          OUTROOT=$PWD/fb-new bash xg/build/build_xegfxintelfb.sh
+          git -C xg -c user.name=ci -c user.email=ci@ci stash -q
+          OUTROOT=$PWD/fb-base bash xg/build/build_xegfxintelfb.sh
+          git -C xg -c user.name=ci -c user.email=ci@ci stash pop -q
+          R=$(find rel -name XeGfxIntelFB.kext -maxdepth 4 | head -1)/Contents/MacOS/XeGfxIntelFB
+          B=fb-base/XeGfxIntelFB/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB
+          N=fb-new/XeGfxIntelFB/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB
+          ls -l "$R" "$B" "$N"
+          echo "--- imports: release vs unpatched build"; diff <(nm -u "$R" | sort) <(nm -u "$B" | sort) && echo same
+          echo "--- imports: unpatched vs patched"; diff <(nm -u "$B" | sort) <(nm -u "$N" | sort) && echo same
+          echo "--- text size"; size -m "$B" | grep -E "Section __text"; size -m "$N" | grep -E "Section __text"
+          strings "$N" | grep -E "PW_D/C/B/2|Iris Xe|0.15.1" | head
       - name: Build XeGfx.kext (build/build_xegfx.sh)
         run: |
           set -e
@@ -55,14 +81,16 @@ jobs:
           echo "--- embedded firmware names:"; strings "$N/Contents/MacOS/XeGfx" | grep -E '^(adlp|tgl|mtl)_(guc|huc)' | sort -u
           ls -l "$N/Contents/Resources"
           D=$(dirname "$K"); rm -rf "$K"; cp -R "$N" "$K"
+          F=$(find rel -name XeGfxIntelFB.kext -maxdepth 4 | head -1); rm -rf "$F"; cp -R fb-new/XeGfxIntelFB/XeGfxIntelFB.kext "$F"
+          codesign -s - -f "$F"; grep -A1 CFBundleVersion "$F/Contents/Info.plist"
           codesign -s - -f "$K"; codesign -dv "$K" 2>&1 | tail -3
           P=$(dirname "$(dirname "$K")"); head -3 "$P/SHA256SUMS"
-          grep -v ' \./kexts/XeGfx\.kext/' "$P/SHA256SUMS" > /tmp/sums
-          (cd "$P" && find ./kexts/XeGfx.kext -type f | sort | xargs shasum -a 256) >> /tmp/sums
+          grep -v ' \./kexts/XeGfx\.kext/' "$P/SHA256SUMS" | grep -v ' \./kexts/XeGfxIntelFB\.kext/' > /tmp/sums
+          (cd "$P" && find ./kexts/XeGfx.kext ./kexts/XeGfxIntelFB.kext -type f | sort | xargs shasum -a 256) >> /tmp/sums
           cp /tmp/sums "$P/SHA256SUMS"; (cd "$P" && shasum -a 256 -c SHA256SUMS --quiet); echo "package SHA256SUMS ok"
-          grep 'kexts/XeGfx.kext/' "$P/SHA256SUMS"
+          grep -E 'kexts/XeGfx(IntelFB)?.kext/' "$P/SHA256SUMS"
           V=$(basename "$(find rel -maxdepth 1 -type d -name 'XeGfx-*' | head -1)")
-          mkdir -p dist; (cd rel && zip -qry "../dist/$V-A7A1-adlpguc.zip" "$V"); (cd dist && shasum -a 256 *.zip > "$(ls *.zip).sha256"); ls -l dist
+          mkdir -p dist; (cd rel && zip -qry "../dist/$V-A7A1-T14.zip" "$V"); (cd dist && shasum -a 256 *.zip > "$(ls *.zip).sha256"); ls -l dist
       - name: Verify embedded firmware
         run: |
           python3 - <<'PY'
@@ -76,7 +104,7 @@ jobs:
       - name: Commit the kext
         run: |
           mkdir -p out; rm -f out/*
-          (cd xg/out && ditto -c -k --keepParent XeGfx.kext ../../out/XeGfx-0.1.3-A7A1-adlpguc.kext.zip)
+          (cd xg/out && ditto -c -k --keepParent XeGfx.kext ../../out/XeGfx-0.1.3-A7A1-T14.kext.zip)
           cp dist/*.zip out/
           shasum -a 256 out/*.zip | tee out/SHA256.txt
           git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
