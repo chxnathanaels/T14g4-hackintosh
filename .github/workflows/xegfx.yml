@@ -1,0 +1,63 @@
+name: XeGfx 0.1.3 + Raptor Lake-P GuC (T14 Gen 4, A7A1)
+on:
+  push:
+    branches: [xegfx-a7a1]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    env:
+      XEGFX_SRC: ${{ github.workspace }}/src/xe-src
+      XEGFX_KCABI: ${{ github.workspace }}/src/kcabi
+      XEGFX_FW: ${{ github.workspace }}/src/xe-src/linux-firmware
+      XEGFX_JOBS: 3
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Host
+        run: sw_vers; xcrun --sdk macosx --show-sdk-path; xcrun clang --version | head -1
+      - name: Sources at the pinned revisions (g15/compilar/fontes.sh)
+        run: |
+          set -e
+          pega() { git init -q "$2"; git -C "$2" remote add origin "$1"; [ -n "${4:-}" ] && git -C "$2" sparse-checkout set $4; git -C "$2" fetch -q --depth 1 --filter=blob:none origin "$3"; git -C "$2" checkout -q FETCH_HEAD; echo "ok $2 $(git -C "$2" rev-parse --short HEAD)"; }
+          pega https://github.com/rodgod-rr/XeGfx-intel-drivers.git xg 9b9b5bac5042ebadca34001f5ab18cc6a280a703
+          pega https://github.com/freebsd/drm-kmod.git src/xe-src/drm-kmod c16de0f9fa84f70b9551f69fde837a7f3a73c0e9
+          pega https://github.com/freebsd/freebsd-src.git src/xe-src/freebsd d2145e9b96448da34d3cfede24c509af6d830c92 sys
+          pega https://github.com/watchthelight-labs/WTLKcAbi.git src/kcabi 99808a2dcd645b971eaa19a65ca9e94682892ddb
+          git -C xg log -1 --format='XeGfx %h %s'
+      - name: Release 0.1.3 zip and firmware
+        run: |
+          set -e
+          mkdir -p rel src/xe-src/linux-firmware
+          gh release download 0.1.3 -R rodgod-rr/XeGfx-intel-drivers -D rel || gh release download v0.1.3 -R rodgod-rr/XeGfx-intel-drivers -D rel
+          ls -l rel; cd rel; for s in *.sha256; do shasum -a 256 -c "$s"; done; unzip -q *.zip; cd ..
+          K=$(find rel -name XeGfx.kext -maxdepth 4 | head -1); echo "release kext: $K"; ls -l "$K/Contents/Resources" || true
+          cp "$K/Contents/Resources/"* src/xe-src/linux-firmware/ 2>/dev/null || true
+          curl -fsSL -o src/xe-src/linux-firmware/adlp_guc_70.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/i915/adlp_guc_70.bin
+          [ -f src/xe-src/linux-firmware/LICENSE.i915 ] || curl -fsSL -o src/xe-src/linux-firmware/LICENSE.i915 https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/LICENSE.i915
+          ls -l src/xe-src/linux-firmware; shasum -a 256 src/xe-src/linux-firmware/*
+      - name: Build XeGfx.kext (build/build_xegfx.sh)
+        run: |
+          set -e
+          mkdir -p xg/out
+          export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          bash xg/build/build_xegfx.sh 2>&1 | tail -60
+          test -f xg/out/XeGfx.kext/Contents/MacOS/XeGfx
+      - name: Compare with the release kext and package
+        run: |
+          set -e
+          K=$(find rel -name XeGfx.kext -maxdepth 4 | head -1); N=xg/out/XeGfx.kext
+          ls -l "$K/Contents/MacOS/XeGfx" "$N/Contents/MacOS/XeGfx"
+          echo "--- undefined (imports) diff, release vs new:"; diff <(nm -u "$K/Contents/MacOS/XeGfx" | sort) <(nm -u "$N/Contents/MacOS/XeGfx" | sort) && echo "imports identical"
+          echo "--- Info.plist diff:"; diff "$K/Contents/Info.plist" "$N/Contents/Info.plist" && echo "Info.plist identical"
+          echo "--- embedded firmware names:"; strings "$N/Contents/MacOS/XeGfx" | grep -E '^(adlp|tgl|mtl)_(guc|huc)' | sort -u
+          ls -l "$N/Contents/Resources"
+          D=$(dirname "$K"); rm -rf "$K"; cp -R "$N" "$K"
+          codesign -s - -f "$K"; codesign -dv "$K" 2>&1 | tail -3
+          V=$(basename "$(find rel -maxdepth 1 -type d -name 'XeGfx-*' | head -1)")
+          mkdir -p dist; (cd rel && zip -qry "../dist/$V-A7A1-adlpguc.zip" "$V"); (cd dist && shasum -a 256 *.zip > "$(ls *.zip).sha256"); ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xegfx-a7a1
+          path: |
+            dist/
+            xg/out/*.log
