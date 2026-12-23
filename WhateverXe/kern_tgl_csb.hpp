@@ -18,6 +18,17 @@ constexpr uint32_t pointerResetWrite(uint32_t index) {
 	return 0x0F0F0000U | (index << 8) | index;
 }
 
+// Where the engine will write its next HWSP entry, from the pointer register
+// read BEFORE any re-initialisation write. Bits15:12 are the position the HWSP
+// copy follows; pointerResetWrite does not change them. T14G4 csbhist3 (RCS,
+// systemDidWake without a GT reset): 0xAB0A before, 0xAB0B after, and the next
+// HWSP entry landed in slot 11 (0xA + 1), not slot 0, so the IdleToActive was
+// taken as already consumed and the following ActiveToIdle arrived alone.
+// 0xF is the power-on value: the next write goes to entry 0, as ResetIndex.
+constexpr uint32_t hardwareResumeIndex(uint32_t pointer) {
+	return ((pointer >> 12) & 0xF) < Capacity ? ((pointer >> 12) & 0xF) : ResetIndex;
+}
+
 // TGL format only; Xe_HP has different bit positions. A context identity has
 // both an 11-bit ID and a 6-bit submission counter. Never infer lite restore
 // from the ID alone, or from a zero low nibble in the donor's translated flags.
@@ -172,16 +183,20 @@ constexpr uint32_t mmioOffset(uint32_t index) {
 // IO resetPointers must use the masked register write and a posting read; flush
 // must finish CPU writes to HWSP. It must NOT reset contexts or retire work.
 // The native reset's context ownership operations still have to run separately.
+// start is the last entry the hardware is taken to have written: ResetIndex
+// after power-on or a real engine reset, else hardwareResumeIndex().
 template<class IO>
-void initialize(State &state, IO &io) {
+void initialize(State &state, IO &io, uint32_t start = ResetIndex) {
+	if (start >= Capacity)
+		start = ResetIndex;
 	state.error = Error::NotInitialized;
-	io.resetPointers(ResetIndex);
-	io.writeTail(ResetIndex);
+	io.resetPointers(start);
+	io.writeTail(start);
 	for (uint32_t i = 0; i < Capacity; ++i)
 		io.writeEntry(i, Sentinel);
 	io.flushEntriesAndTail();
-	io.resetPointers(ResetIndex);
-	state.head = ResetIndex;
+	io.resetPointers(start);
+	state.head = start;
 	state.error = Error::None;
 }
 

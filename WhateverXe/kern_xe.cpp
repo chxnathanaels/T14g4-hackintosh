@@ -16889,11 +16889,11 @@ struct TGLCSBIO {
  }
 };
 
-void tglCSBInitialize(void *streamer,uint32_t flags=0) {
+void tglCSBInitialize(void *streamer,uint32_t flags=0,uint32_t start=TGLCSB::ResetIndex) {
  TGLCSBIO io(streamer,flags);auto &engine=tglCSBEngines[io.engine];
  // Called before the first submission, wake reset, or GPU-reset replay. Never
  // at reset's return: that method can submit GPU work before it returns.
- engine.streamer=streamer;TGLCSB::initialize(engine.state,io);
+ engine.streamer=streamer;TGLCSB::initialize(engine.state,io,start);
  engine.modeAtInit=*reinterpret_cast<volatile uint32_t *>(io.bar+io.modeReg);
  *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)=engine.state.head;
  engine.hardwareReady=true;++engine.resets;
@@ -16901,9 +16901,9 @@ void tglCSBInitialize(void *streamer,uint32_t flags=0) {
 
 // T14G4 csbhist3: hardware state of each engine at systemDidWake (k F0) and
 // GPU reset (k F1), taken just before and after the CSB re-initialisation.
-// Diagnostic only: reads registers/HWSP, changes no state, persisted in panics.
+// The snapshot itself only reads registers/HWSP; it is persisted in panics.
 struct T14CSBSnap {
- uint64_t hwsp[12],t;uint32_t ptrBefore,ptrAfter,elsLo,elsHi,tailBefore,seq,count;uint8_t kind;
+ uint64_t hwsp[12],t;uint32_t ptrBefore,ptrAfter,elsLo,elsHi,tailBefore,seq,count,start;uint8_t kind;
 };
 static T14CSBSnap t14CSBSnaps[6];
 static void t14CSBInitWithSnapshot(void *streamer,uint8_t kind) {
@@ -16920,7 +16920,11 @@ static void t14CSBInitWithSnapshot(void *streamer,uint8_t kind) {
    snap.elsLo=*reinterpret_cast<volatile uint32_t *>(io.bar+base+0x234);
    snap.elsHi=*reinterpret_cast<volatile uint32_t *>(io.bar+base+0x238);
   } else snap.elsLo=snap.elsHi=UINT32_MAX;
-  tglCSBInitialize(streamer);
+  // T14G4 wakefix1: at systemDidWake the render-domain engines keep their CSB
+  // position (no GT reset), so resume from where the hardware is instead of
+  // assuming slot 11. GPU-reset replay keeps the original ResetIndex.
+  snap.start=kind==0xF0 ? TGLCSB::hardwareResumeIndex(snap.ptrBefore) : TGLCSB::ResetIndex;
+  tglCSBInitialize(streamer,0,snap.start);
   snap.ptrAfter=*reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg);
  }
  if (engine<arrsize(t14CSBSnaps)) {snap.count=t14CSBSnaps[engine].count+1;t14CSBSnaps[engine]=snap;}
@@ -16930,8 +16934,8 @@ static size_t t14CSBSnapDump(char *out,size_t size) {
  for (unsigned e=0;e<arrsize(t14CSBSnaps);++e) {
   const auto &s=t14CSBSnaps[e];if (!s.count) continue;
   uint64_t ns=0;absolutetime_to_nanoseconds(now>s.t ? now-s.t : 0,&ns);
-  int n=snprintf(out+used,size-used," t14snap e%u k%x n%u seq%u age%llums ptr%x>%x els%x:%x tail%x hwsp=",
-   e,s.kind,s.count,s.seq,ns/1000000ULL,s.ptrBefore,s.ptrAfter,s.elsLo,s.elsHi,s.tailBefore);
+  int n=snprintf(out+used,size-used," t14snap e%u k%x n%u seq%u age%llums ptr%x>%x st%x els%x:%x tail%x hwsp=",
+   e,s.kind,s.count,s.seq,ns/1000000ULL,s.ptrBefore,s.ptrAfter,s.start,s.elsLo,s.elsHi,s.tailBefore);
   if (n<0 || static_cast<size_t>(n)>=size-used) return used;
   used+=n;
   for (unsigned i=0;i<TGLCSB::Capacity;++i) {

@@ -47,6 +47,70 @@ struct Consumer {
 	}
 };
 
+// Pointer register model from T14G4 csbhist3: the HWSP copy is written at
+// bits15:12 + 1 and the indexed MMIO bank at bits3:0 + 1 (0xF means entry 0).
+// pointerResetWrite changes bits3:0 and 11:8 only.
+struct WakeIO : IO {
+	uint32_t reg {};
+	unsigned lastHWSP {99}, lastMMIO {99};
+	static constexpr unsigned bank[12] {0,8,16,24,32,40,80,88,96,104,112,120};
+	void resetPointers(uint32_t n) {
+		const auto write = pointerResetWrite(n), mask = write >> 16;
+		reg = (reg & ~mask) | (write & mask & 0xFFFF);
+		resetOrder.push_back(1);
+	}
+	static unsigned next(unsigned p) { return p >= 11 ? 0 : p + 1; }
+	void gpuWrite(uint64_t raw) {
+		lastHWSP = next((reg >> 12) & 0xF); lastMMIO = next(reg & 0xF);
+		slots[lastHWSP] = raw; tail = lastHWSP; mmio[bank[lastMMIO] / 8] = raw;
+		reg = (reg & 0x0FF0) | lastHWSP << 12 | lastMMIO;
+	}
+};
+constexpr unsigned WakeIO::bank[12];
+
+static void wakeTests() {
+	const uint64_t start63 = 0x03FF800000318001ULL, done63 = 0x0031800003FF8000ULL;
+	assert(classify(start63).kind == Kind::IdleToActive);
+	assert(classify(done63).kind == Kind::ActiveToIdleComplete); // panic raw r31800003ff8000
+	assert(hardwareResumeIndex(0xAB0A) == 10 && hardwareResumeIndex(0x8B08) == 8);
+	assert(hardwareResumeIndex(0xBB0B) == 11 && hardwareResumeIndex(0xF00F) == ResetIndex);
+	for (unsigned h = 12; h <= 15; ++h) assert(hardwareResumeIndex(h << 12) == ResetIndex);
+	// 2026-12-23 19:15 RCS: 0xAB0A at wake. Slot 11 reproduces the panic: the
+	// IdleToActive lands in slot 11 (already consumed), ActiveToIdle arrives alone.
+	{
+		State state; WakeIO io; io.reg = 0xAB0A; Consumer accept {io};
+		initialize(state, io); assert(io.reg == 0xAB0B);
+		io.gpuWrite(start63); assert(io.lastHWSP == 11 && io.lastMMIO == 0);
+		assert(drain(state, io, accept) == Error::None && accept.samples.empty());
+		io.gpuWrite(done63);
+		assert(drain(state, io, accept) == Error::None && accept.samples.size() == 1);
+		assert(classify(accept.samples[0].raw).kind == Kind::ActiveToIdleComplete);
+	}
+	// Resuming from the hardware position keeps HWSP and MMIO in step.
+	for (unsigned before : {0xAB0AU, 0x8B08U, 0xBB0BU, 0xF00FU, 0x5B05U, 0x7007U}) {
+		State state; WakeIO io; io.reg = before; Consumer accept {io};
+		initialize(state, io, hardwareResumeIndex(before));
+		for (unsigned i = 0; i < 30; ++i) {
+			io.gpuWrite(i & 1 ? done63 : start63);
+			assert(io.lastHWSP == io.lastMMIO);
+			assert(drain(state, io, accept) == Error::None && accept.samples.size() == i + 1);
+			assert(accept.samples[i].raw == (i & 1 ? done63 : start63));
+			assert(accept.samples[i].source == Source::HWSP);
+		}
+	}
+	// 2026-12-22 shape (h far from 11): the first event comes back correct via
+	// MMIO, then stale pre-sleep MMIO entries name contexts never submitted.
+	{
+		State state; WakeIO io; io.reg = 0x5B05; Consumer accept {io};
+		for (unsigned i = 0; i < 12; ++i) io.mmio[WakeIO::bank[i] / 8] = 0x03FF800000398001ULL;
+		initialize(state, io);
+		io.gpuWrite(0x03FF8000001A8001ULL); // IdleToActive 0x35
+		assert(drain(state, io, accept) == Error::None && accept.samples.size() == 7);
+		assert(accept.samples[0].raw == 0x03FF8000001A8001ULL && accept.samples[0].source == Source::MMIO);
+		assert(classify(accept.samples[1].raw).to.id == 0x73 && accept.samples[1].source == Source::MMIO);
+	}
+}
+
 static void fresh(State &state, IO &io) {
 	initialize(state, io);
 	assert(state.head == 11 && state.error == Error::None && io.tail == 11);
@@ -124,6 +188,7 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	eventTests();
+	wakeTests();
 	// Model masked-register semantics, including r89's observed 0x7007.
 	// Only documented read/write fields may change. This does not model GPU
 	// ring behavior; the predicted HWSP/MMIO alignment needs a live test.
