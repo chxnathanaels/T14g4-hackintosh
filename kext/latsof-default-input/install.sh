@@ -48,7 +48,7 @@ fi
 
 # Verify the LatSOF kext is loaded — if not, the tool would wait 30 s at
 # every login and then give up without having done anything.
-if ! system_profiler SPAudioDataType 2>/dev/null | grep -qi latsof; then
+if ! system_profiler SPAudioDataType 2>/dev/null | grep -qi -e latsof -e "MacBook Pro Microphone"; then
     echo "WARNING: no LatSOF audio device found in SPAudioDataType."
     echo "         The tool waits up to 30 s at each login, but it won't do"
     echo "         anything until LatSOFAudio.kext is loaded."
