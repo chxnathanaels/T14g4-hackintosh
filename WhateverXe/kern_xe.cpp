@@ -16696,6 +16696,7 @@ static void tglHostCSBFatal(const char *reason,const uint32_t *entry,void *faile
 // ContextStatusBufferValidate compares against (entry[1]>>5)&0x7FF.
 struct TGLCSBRingEntry {
  uint64_t raw;uint32_t seq;uint16_t flags;uint8_t engine,kind,handler,activeBefore,activeAfter;
+ uint8_t src,tries,tail; // T14G4 csbhist3: read source (0 HWSP,1 retried,2 MMIO,FF mark), retries, sampled tail
  uint16_t before[4],after[4];volatile uint32_t ready;
 };
 static TGLCSBRingEntry tglCSBRing[32];
@@ -16711,11 +16712,12 @@ static uint16_t tglCSBSlotID(const uint8_t *s,unsigned bank,unsigned slot) {
 static void tglCSBBanks(const uint8_t *s,uint16_t out[4]) {
  for (unsigned b=0;b<2;++b) for (unsigned k=0;k<2;++k) out[b*2+k]=tglCSBSlotID(s,b,k);
 }
-static TGLCSBRingEntry *tglCSBRingBegin(const uint8_t *s,unsigned engine,uint64_t raw,uint8_t kind,uint8_t handler,uint16_t flags) {
+static TGLCSBRingEntry *tglCSBRingBegin(const uint8_t *s,unsigned engine,uint64_t raw,uint8_t kind,uint8_t handler,uint16_t flags,
+ uint8_t src=0xFF,uint8_t tries=0,uint8_t tail=0xFF) {
  const auto n=__sync_fetch_and_add(&tglCSBRingCount,1);
  auto &e=tglCSBRing[n%arrsize(tglCSBRing)];
  __atomic_store_n(&e.ready,0,__ATOMIC_RELEASE);
- e.raw=raw;e.seq=n;e.flags=flags;e.engine=engine;e.kind=kind;e.handler=handler;
+ e.raw=raw;e.seq=n;e.flags=flags;e.engine=engine;e.kind=kind;e.handler=handler;e.src=src;e.tries=tries;e.tail=tail;
  e.activeBefore=static_cast<uint8_t>(*reinterpret_cast<const uint32_t *>(s+0x50));e.activeAfter=0xFF;
  tglCSBBanks(s,e.before);for (auto &x:e.after) x=0xFFFD;
  __atomic_store_n(&e.ready,1,__ATOMIC_RELEASE);return &e;
@@ -16739,8 +16741,8 @@ static size_t tglCSBRingDump(char *out,size_t size,unsigned keep) {
  for (unsigned i=0;i<keep;++i) {
   const auto &e=tglCSBRing[(total-1-i)%arrsize(tglCSBRing)];
   if (!__atomic_load_n(&e.ready,__ATOMIC_ACQUIRE)) continue;
-  n=snprintf(out+used,size-used,"%u:e%u k%u h%x f%x r%llx a%u>%u %x,%x,%x,%x>%x,%x,%x,%x;",
-   e.seq,e.engine,e.kind,e.handler,e.flags,e.raw,e.activeBefore,e.activeAfter,
+  n=snprintf(out+used,size-used,"%u:e%u k%u h%x f%x r%llx s%x/%u t%x a%u>%u %x,%x,%x,%x>%x,%x,%x,%x;",
+   e.seq,e.engine,e.kind,e.handler,e.flags,e.raw,e.src,e.tries,e.tail,e.activeBefore,e.activeAfter,
    e.before[0],e.before[1],e.before[2],e.before[3],e.after[0],e.after[1],e.after[2],e.after[3]);
   if (n<0 || static_cast<size_t>(n)>=size-used) break;
   used+=n;
@@ -16897,6 +16899,51 @@ void tglCSBInitialize(void *streamer,uint32_t flags=0) {
  engine.hardwareReady=true;++engine.resets;
 }
 
+// T14G4 csbhist3: hardware state of each engine at systemDidWake (k F0) and
+// GPU reset (k F1), taken just before and after the CSB re-initialisation.
+// Diagnostic only: reads registers/HWSP, changes no state, persisted in panics.
+struct T14CSBSnap {
+ uint64_t hwsp[12],t;uint32_t ptrBefore,ptrAfter,elsLo,elsHi,tailBefore,seq,count;uint8_t kind;
+};
+static T14CSBSnap t14CSBSnaps[6];
+static void t14CSBInitWithSnapshot(void *streamer,uint8_t kind) {
+ T14CSBSnap snap {};unsigned engine=0xFF;
+ {
+  TGLCSBIO io(streamer,0);engine=io.engine;io.acquire();
+  snap.kind=kind;snap.seq=__atomic_load_n(&tglCSBRingCount,__ATOMIC_ACQUIRE);
+  uint64_t t;clock_get_uptime(&t);snap.t=t;
+  snap.ptrBefore=*reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg);
+  snap.tailBefore=*reinterpret_cast<volatile uint32_t *>(io.hwsp+0xBC);
+  for (unsigned i=0;i<TGLCSB::Capacity;++i) snap.hwsp[i]=io.readEntry(i);
+  const uint32_t base=io.pointerReg-0x3A0;
+  if (io.pointerReg>=0x3A0 && !(base&0xFFF) && base+0x23C<=tglHost.barSize) {
+   snap.elsLo=*reinterpret_cast<volatile uint32_t *>(io.bar+base+0x234);
+   snap.elsHi=*reinterpret_cast<volatile uint32_t *>(io.bar+base+0x238);
+  } else snap.elsLo=snap.elsHi=UINT32_MAX;
+  tglCSBInitialize(streamer);
+  snap.ptrAfter=*reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg);
+ }
+ if (engine<arrsize(t14CSBSnaps)) {snap.count=t14CSBSnaps[engine].count+1;t14CSBSnaps[engine]=snap;}
+}
+static size_t t14CSBSnapDump(char *out,size_t size) {
+ size_t used=0;uint64_t now;clock_get_uptime(&now);
+ for (unsigned e=0;e<arrsize(t14CSBSnaps);++e) {
+  const auto &s=t14CSBSnaps[e];if (!s.count) continue;
+  uint64_t ns=0;absolutetime_to_nanoseconds(now>s.t ? now-s.t : 0,&ns);
+  int n=snprintf(out+used,size-used," t14snap e%u k%x n%u seq%u age%llums ptr%x>%x els%x:%x tail%x hwsp=",
+   e,s.kind,s.count,s.seq,ns/1000000ULL,s.ptrBefore,s.ptrAfter,s.elsLo,s.elsHi,s.tailBefore);
+  if (n<0 || static_cast<size_t>(n)>=size-used) return used;
+  used+=n;
+  for (unsigned i=0;i<TGLCSB::Capacity;++i) {
+   if (s.hwsp[i]==TGLCSB::Sentinel) continue;
+   n=snprintf(out+used,size-used,"%u:%llx,",i,s.hwsp[i]);
+   if (n<0 || static_cast<size_t>(n)>=size-used) return used;
+   used+=n;
+  }
+ }
+ return used;
+}
+
 bool tglCSBModeSerialize(void *,void *,OSSerialize *serializer) {
  uint32_t out[7] {107};
  for (unsigned i=0;i<6;++i) out[i+1]=tglCSBEngines[i].modeAtInit;
@@ -17028,10 +17075,10 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
  }
  return ok;
 }
-void XE::wrapTGLCSBWake(void *streamer) { tglCSBRingMark(streamer,0xF0);tglCSBInitialize(streamer); }
+void XE::wrapTGLCSBWake(void *streamer) { tglCSBRingMark(streamer,0xF0);t14CSBInitWithSnapshot(streamer,0xF0); }
 void XE::wrapTGLCSBReset(void *streamer) {
  tglCSBRingMark(streamer,0xF1);
- tglCSBInitialize(streamer);
+ t14CSBInitWithSnapshot(streamer,0xF1);
  FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(streamer);
 }
 void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
@@ -17072,7 +17119,8 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
   }
   if (io.engine<arrsize(tglCSBStreamers)) __atomic_store_n(&tglCSBStreamers[io.engine],static_cast<void *>(io.streamer),__ATOMIC_RELEASE);
   auto ring=tglCSBRingBegin(io.streamer,io.engine,sample.raw,static_cast<uint8_t>(event.kind),
-   static_cast<uint8_t>(handler),static_cast<uint16_t>(entry.flags));
+   static_cast<uint8_t>(handler),static_cast<uint16_t>(entry.flags),static_cast<uint8_t>(sample.source),
+   sample.retries,static_cast<uint8_t>(io.sampledTail));
   if (handler==4) return false;
   if (handler==3 && tglCSBStaleSkip) {
    // T14G4 opt-in (-wex-csb-stale-skip): the native validator panics (EL-null)
@@ -17734,11 +17782,12 @@ static void tglHostCSBFatal(const char *reason,const uint32_t *entry,void *faile
  if(!tglFatalLogStorage.claim())PANIC("igfx","concurrent CSB fatal: %s entry=%x:%x",reason,entry?entry[1]:0,entry?entry[0]:0);
  // T14G4: put the rolling history right after the reason, ahead of the long
  // first-N fields, so it survives panic-text truncation. Claimed: single writer.
- static char t14Reason[3400];
+ static char t14Reason[6144];
  {
   int n=snprintf(t14Reason,sizeof(t14Reason),"%s",reason ? reason : "");
   size_t used=(n<0) ? 0 : (static_cast<size_t>(n)<sizeof(t14Reason) ? n : sizeof(t14Reason)-1);
-  if (used<sizeof(t14Reason)-1) tglCSBRingDump(t14Reason+used,sizeof(t14Reason)-used,16);
+  if (used<sizeof(t14Reason)-1) used+=tglCSBRingDump(t14Reason+used,sizeof(t14Reason)-used,16);
+  if (used<sizeof(t14Reason)-1) t14CSBSnapDump(t14Reason+used,sizeof(t14Reason)-used);
   reason=t14Reason;
  }
  uint64_t before=0,writes=0,immediate=0,finalBad=0;
