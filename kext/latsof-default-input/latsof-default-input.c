@@ -113,7 +113,10 @@ static AudioDeviceID findLatSOFInput(void) {
         if (!hasInputStreams(devs[i])) continue;
         CFStringRef name = copyStringProp(devs[i], kAudioObjectPropertyName);
         CFStringRef uid  = copyStringProp(devs[i], kAudioDevicePropertyDeviceUID);
+        /* T14 build names the device "MacBook Pro Microphone"; the UID
+         * still carries the engine class name (LatSOFKernelAudioEngine). */
         Boolean match = (name && cfContains(name, "LatSOF")) ||
+                        (name && cfContains(name, "MacBook Pro Microphone")) ||
                         (uid  && cfContains(uid,  "LatSOF"));
         if (name) CFRelease(name);
         if (uid)  CFRelease(uid);

@@ -1,31 +1,32 @@
 name: build-latsof
 on:
   push:
-    branches: [latsof-rpl]
+    branches: [latsof-tahoe]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
   build:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Build kext and helper
         run: |
+          sw_vers; xcrun --show-sdk-version; ls "$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers/IOKit/audio" | head
           cd kext && zsh build.sh
-          cd .. && mkdir -p out/LatSOFAudio-RPL
-          cp -R kext/LatSOFAudio.kext kext/install.sh out/LatSOFAudio-RPL/
-          cp -R kext/latsof-default-input out/LatSOFAudio-RPL/
-          (cd out && ditto -c -k --keepParent LatSOFAudio-RPL LatSOFAudio-RPL.zip && rm -rf LatSOFAudio-RPL)
+          cd .. && mkdir -p out/LatSOFAudio-T14-Tahoe
+          cp -R kext/LatSOFAudio.kext kext/install.sh out/LatSOFAudio-T14-Tahoe/
+          cp -R kext/latsof-default-input out/LatSOFAudio-T14-Tahoe/
+          (cd out && ditto -c -k --keepParent LatSOFAudio-T14-Tahoe LatSOFAudio-T14-Tahoe.zip && rm -rf LatSOFAudio-T14-Tahoe)
       - uses: actions/upload-artifact@v4
         with:
-          name: LatSOFAudio-RPL
-          path: out/LatSOFAudio-RPL.zip
+          name: LatSOFAudio-T14-Tahoe
+          path: out/LatSOFAudio-T14-Tahoe.zip
       - name: Commit build
         run: |
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
-          git add out/LatSOFAudio-RPL.zip
-          git commit -m "Build LatSOFAudio-RPL [skip ci]" || exit 0
+          git add out/LatSOFAudio-T14-Tahoe.zip
+          git commit -m "Build LatSOFAudio-T14-Tahoe [skip ci]" || exit 0
           git push
