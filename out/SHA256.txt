@@ -1,2 +1,0 @@
-b1a1dcceff9cec268d3f0fb1db43db6d0fee62c9711b9e6aada2818d08ce160f  out/XeGfx-0.1.3-A7A1-T14.kext.zip
-1894455900a440ead71c8d8202f13788b12e58acd8a0867eb566fb665427bd31  out/XeGfx-0.1.3-A7A1-T14.zip

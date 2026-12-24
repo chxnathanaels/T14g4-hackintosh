@@ -1,0 +1,160 @@
+diff --git a/kexts/XeGfxIntelFB/Info.plist b/kexts/XeGfxIntelFB/Info.plist
+index 591115d..de3f7e5 100644
+--- a/kexts/XeGfxIntelFB/Info.plist
++++ b/kexts/XeGfxIntelFB/Info.plist
+@@ -13,9 +13,9 @@
+ 	<key>CFBundlePackageType</key>
+ 	<string>KEXT</string>
+ 	<key>CFBundleShortVersionString</key>
+-	<string>0.15</string>
++	<string>0.15.2</string>
+ 	<key>CFBundleVersion</key>
+-	<string>0.15</string>
++	<string>0.15.2</string>
+ 	<key>IOKitPersonalities</key>
+ 	<dict>
+ 		<key>XeGfxIntelFramebuffer</key>
+diff --git a/kexts/XeGfxIntelFB/intelfb.cpp b/kexts/XeGfxIntelFB/intelfb.cpp
+index 9dd3563..582cfb1 100644
+--- a/kexts/XeGfxIntelFB/intelfb.cpp
++++ b/kexts/XeGfxIntelFB/intelfb.cpp
+@@ -30,6 +30,7 @@ static const char *xifbModelName(uint16_t dev)
+ {
+     switch (dev) {
+     case 0xa78b: return "Intel Raptor Lake UHD";
++    case 0xa7a0: case 0xa7a1: return "Intel Iris Xe Graphics";   // Raptor Lake-P, Raptor Lake-U
+     case 0x7d67: case 0x7d41: return "Intel Arrow Lake Xe-LPG";
+     case 0x7d51: case 0x7dd1: return "Intel Arrow Lake Xe-LPG+";
+     case 0x7d40: case 0x7d45: case 0x7d55: case 0x7dd5: return "Intel Meteor Lake Xe-LPG";
+@@ -77,7 +78,7 @@ static void xifbGuardClear()
+ // kmutil places a kext in a kernel collection only with a _kmod_info symbol (Xcode generates it; this build does not)
+ #include <mach/kmod.h>
+ extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
+-extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.15", _start, _stop) }
++extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.15.2", _start, _stop) }
+ extern "C" kern_return_t _start(kmod_info_t *ki, void *d) { return KERN_SUCCESS; }
+ extern "C" kern_return_t _stop(kmod_info_t *ki, void *d)  { return KERN_SUCCESS; }
+ 
+@@ -153,6 +154,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
+ }
+ #include "xifb_vbt.h"
+ #include "xifb_wm.h"
++#include "dmc/xifb_dmc_adlp.h"   // adlp_dmc.bin, which i915 uses for Alder Lake-P/N and Raptor Lake-P/U
+ #include "dmc/xifb_dmc_adls.h"   // adls_dmc_ver2_01.bin, which i915 uses for Alder and Raptor Lake-S
+ 
+ // DMC firmware per GPU, as i915 picks it (intel_dmc_init). Display 12 only so far: event handlers 8, main DMC only.
+@@ -160,9 +162,12 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
+ struct XifbDmcFw { const uint32_t *prog; uint32_t words, start, version; const uint32_t (*mmio)[2]; uint32_t mmios; };
+ static const XifbDmcFw xifbDmcAdls = { xifbDmc_adls_prog, sizeof xifbDmc_adls_prog / 4, xifbDmc_adls_start,
+                                        xifbDmc_adls_version, xifbDmc_adls_mmio, sizeof xifbDmc_adls_mmio / 8 };
++static const XifbDmcFw xifbDmcAdlp = { xifbDmc_adlp_prog, sizeof xifbDmc_adlp_prog / 4, xifbDmc_adlp_start,
++                                       xifbDmc_adlp_version, xifbDmc_adlp_mmio, sizeof xifbDmc_adlp_mmio / 8 };
+ static const XifbDmcFw *xifbDmcFw(uint16_t dev) {
+     const uint16_t d = dev & 0xfff0;
+     if (d == 0x4680 || d == 0x4690 || d == 0xa780) return &xifbDmcAdls;   // ADL-S, RPL-S (IS_ALDERLAKE_S in i915)
++    if (dev == 0xa7a0 || dev == 0xa7a1) return &xifbDmcAdlp;                // RPL-P, RPL-U (IS_ALDERLAKE_P in i915): T14 Gen 4 build
+     return nullptr;
+ }
+ #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
+@@ -696,9 +701,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+         if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
+         if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
+         if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
+-        if ((v & XIFB_PW_WELLS) && !isDisplay12()) return kIOReturnUnsupported;
++        if ((v & XIFB_PW_WELLS) && !isDisplay12() && !isDisplay13()) return kIOReturnUnsupported;
+         if ((v & XIFB_PW_DBUF) && !(fPower & XIFB_PW_DBUF) && !dbufMovable()) return kIOReturnUnsupported;
+-        if ((v & XIFB_PW_QGV) && (!isDisplay12() || isMtl())) return kIOReturnUnsupported;
++        if ((v & XIFB_PW_QGV) && (!(isDisplay12() || isDisplay13()) || isMtl())) return kIOReturnUnsupported;
+         if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
+         if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
+         if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
+@@ -999,6 +1004,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+     void dc13Up() {
+         Dc13Io io = { this };
+         xifbDc13Up(io, fDc13); fDc9Err = fDc13.err; fDc9On = false; fDc13Pipe = true;
++        if (fPower & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) fDc9Err |= 0x100; }   // its program went with PW_1
+         XIFBLOG("power: display core back from DC9 (display 13), wells %08x fuses %08x cdclk %08x/%08x dbuf %08x %08x %08x %08x, %u settings lost, err %x",
+                 rd(0x45404), rd(XIFB_FUSE_STATUS), rd(0x46070), rd(0x46000), rd(0x45008), rd(0x44fe8), rd(0x44300), rd(0x44304), fDc13.lost, fDc9Err);
+     }
+@@ -1172,23 +1178,34 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+                 rd(XIFB_CUR_BUF), rd(XIFB_DBUF_S0), rd(XIFB_DBUF_S1));
+         return true;
+     }
+-    // pipes B-D must be off: their transcoders live in wells 3-5 (tgl_power_wells_main)
++    // The driver's requests this bit drops, last first. Display 12 (tgl_power_wells_main): wells 5..2 at PWR_WELL_CTL2
++    // indices 4..1. Display 13 (xelpd_power_wells_main): PW_D, PW_C, PW_B (indices 8..6), then PW_2 (index 1). PW_1 and
++    // PW_A (index 5: pipe A) stay. Index i is power gate i+1, FUSE_STATUS bit 26-i.
++    const uint8_t *wellList() const {
++        static const uint8_t d12[4] = { 4, 3, 2, 1 }, d13[4] = { 8, 7, 6, 1 };
++        return isDisplay13() ? d13 : d12;
++    }
++    // pipes B-D must be off: their transcoders live in the wells dropped here
+     bool wellsOff() {
+         static const uint32_t trans[] = { 0x71008, 0x72008, 0x73008 };
+         for (uint32_t t : trans) if (rd(t) & 0x80000000u) return false;
+-        for (int i = 4; i >= 1; i--) {
++        const uint8_t *w = wellList();
++        for (int k = 0; k < 4; k++) {
++            const int i = w[k];
+             const uint32_t req = 2u << (2 * i);
+             if (!(rd(XIFB_PWR_DRIVER) & req)) continue;
+             wr(XIFB_PWR_DRIVER, rd(XIFB_PWR_DRIVER) & ~req);
+             // ~1 ms as i915 waits; another requester (BIOS, DEBUG, KVMR) can keep the well on
+             for (int t = 0; t < 100 && (rd(XIFB_PWR_DRIVER) & (1u << 2 * i)); t++) IODelay(10);
+         }
+-        XIFBLOG("power: wells 2-5 released, driver %08x bios %08x", rd(XIFB_PWR_DRIVER), rd(0x45400));
++        XIFBLOG("power: wells %s released, driver %08x bios %08x", isDisplay13() ? "PW_D/C/B/2" : "2-5", rd(XIFB_PWR_DRIVER), rd(0x45400));
+         return true;
+     }
+     // hsw_power_well_enable(): first to last, each after the previous gate's fuses, up to 20 ms for the well
+     void wellsRestore() {
+-        for (int i = 1; i <= 4; i++) {
++        const uint8_t *w = wellList();
++        for (int k = 3; k >= 0; k--) {
++            const int i = w[k];
+             const uint32_t req = 2u << (2 * i);
+             if (!(fFwWells & req) || (rd(XIFB_PWR_DRIVER) & req)) continue;
+             for (int t = 0; t < 100 && !(rd(XIFB_FUSE_STATUS) & (1u << (27 - i))); t++) IODelay(10);
+@@ -1198,19 +1215,30 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+         }
+         XIFBLOG("power: wells back as the firmware left them, driver %08x", rd(XIFB_PWR_DRIVER));
+     }
+-    void dmcHandlersOff() {
++    // Wa_16015201720 (adlp_pipedmc_clock_gating_wa, display 13): pipe DMC clock gating off on pipes A-D while the DMC is
++    // programmed, afterwards on again for C and D only (CLKGATE_DIS_PSL_EXT(pipe) bit 12)
++    void dmcGating(bool programming) {
++        if (!isDisplay13()) return;
++        static const uint32_t psl[4] = { 0x4654c, 0x46550, 0x46554, 0x46558 };
++        if (programming) for (uint32_t q : psl) wr(q, rd(q) | (1u << 12));
++        else for (unsigned p = 2; p < 4; p++) wr(psl[p], rd(psl[p]) & ~(1u << 12));
++    }
++    void dmcHandlersOff() { dmcGating(true); dmcHandlersOffRaw(); dmcGating(false); }
++    void dmcHandlersOffRaw() {
+         for (unsigned h = 0; h < 8; h++) { wr(0x8f034 + 4 * h, (3u << 16) | (1u << 8)); wr(0x8f004 + 4 * h, 0); }   // EDGE_0_1, FALSE
+     }
+     int dmcLoad() {
+         const XifbDmcFw *f = xifbDmcFw(fDevice);
+         if (!f) return 3;
+         if (rd(0x45504) & 3) return 1;                                  // DC_STATE_EN: DC5/DC6 on
+-        dmcHandlersOff();
++        dmcGating(true);
++        dmcHandlersOffRaw();
+         for (uint32_t i = 0; i < f->words; i++) wr(f->start + 4 * i, f->prog[i]);
+-        for (uint32_t i = 0; i < f->words; i++) if (rd(f->start + 4 * i) != f->prog[i]) { dmcHandlersOff(); return 2; }
++        for (uint32_t i = 0; i < f->words; i++) if (rd(f->start + 4 * i) != f->prog[i]) { dmcHandlersOffRaw(); dmcGating(false); return 2; }
+         for (uint32_t i = 0; i < f->mmios; i++) wr(f->mmio[i][0], f->mmio[i][1]);   // SSP, handlers (i915's rules applied)
+         wr(0x45520, rd(0x45520) | 3u);                                  // DC_STATE_DEBUG: MASK_CORES | MASK_MEMORY_UP
+         (void)rd(0x45520);
++        dmcGating(false);
+         XIFBLOG("power: DMC %u.%u loaded (%u words)", f->version >> 16, f->version & 0xffff, f->words);
+         return 0;
+     }
+@@ -1227,7 +1255,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+         // display microcontroller: SSP/HTP are 0 when no firmware was loaded; DC_STATE_EN; DC5/DC6 entry counts (display 12)
+         o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
+                       rd(0x45504), fDmcResult);
+-        if (isDisplay12() && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
++        if ((isDisplay12() || isDisplay13()) && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
+         o += snprintf(b + o, n - o, " | qgv global %08x dclk %u %u %u %u psf %08x request %03x reply %08x tries %d", fQgvGlobal, fQgvDclk[0],
+                       fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
+         o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
