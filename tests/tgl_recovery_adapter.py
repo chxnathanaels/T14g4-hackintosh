@@ -33,6 +33,7 @@ struct XE{
 static uint32_t tglRecoveryCalls{},tglRecoveryReturns{};
 static uint64_t tglRecoveryRecords[16][16]{};
 static TGLRecovery::StampOps tglRecoveryStamp{};
+static void tglSharedResetBegin(void *){}static void tglSharedResetEnd(){}
 BODIES
 struct KernelPatcher {
  enum class Error{NoError};

@@ -121,6 +121,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_push_wait.hpp"
 #include <kern/sched_prim.h>
 #include "kern_tgl_reset_poll.hpp"
+#include "kern_tgl_shared_reset.hpp"
 #include "kern_tgl_aux_call.hpp"
 
 #include <Headers/kern_api.hpp>
@@ -382,10 +383,14 @@ bool tglRecoverySerialize(void *,void *,OSSerialize *serializer) {
 }
 }
 
+static void tglSharedResetBegin(void *channel);
+static void tglSharedResetEnd();
 void XE::wrapTGLRecovery(void *channel) {
 	const auto n=__atomic_fetch_add(&tglRecoveryCalls,1,__ATOMIC_RELAXED);
 	uint64_t before {};clock_get_uptime(&before);
+	tglSharedResetBegin(channel);
 	const auto result=TGLRecovery::resetAndResume(channel,tglRecoveryStamp);
+	tglSharedResetEnd();
 	uint64_t after {};clock_get_uptime(&after);
 	if (n<arrsize(tglRecoveryRecords)) {
 		auto q=tglRecoveryRecords[n];q[0]=123;q[1]=n+1;q[2]=before;q[3]=after;
@@ -16756,7 +16761,8 @@ static size_t tglCSBRingDump(char *out,size_t size,unsigned keep) {
 static void *tglCSBStreamers[8];
 static thread_call_t tglHangCall;
 static uint32_t tglHangLastCount,tglHangStall;
-static constexpr uint32_t kTglHangSeconds=8;
+// Longer than two native 10 s hang timeouts: recovery must get its chance first.
+static constexpr uint32_t kTglHangSeconds=25;
 static void tglHangArm() {
  uint64_t deadline;
  clock_interval_to_deadline(1000,kMillisecondScale,&deadline);
@@ -16922,15 +16928,23 @@ static void t14CSBInitWithSnapshot(void *streamer,uint8_t kind) {
   } else snap.elsLo=snap.elsHi=UINT32_MAX;
   // T14G4 wakefix1: at systemDidWake the render-domain engines keep their CSB
   // position (no GT reset), so resume from where the hardware is instead of
-  // assuming slot 11. GPU-reset replay keeps the original ResetIndex.
-  snap.start=kind==0xF0 ? TGLCSB::hardwareResumeIndex(snap.ptrBefore) : TGLCSB::ResetIndex;
+  // assuming slot 11. resetfix1: the same after a GPU reset. 2026-12-25: RCS
+  // read the power-on 0xF00F (slot 11 as before), but CCS kept 0x7007.
+  snap.start=TGLCSB::hardwareResumeIndex(snap.ptrBefore);
   tglCSBInitialize(streamer,0,snap.start);
   snap.ptrAfter=*reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg);
  }
  if (engine<arrsize(t14CSBSnaps)) {snap.count=t14CSBSnaps[engine].count+1;t14CSBSnaps[engine]=snap;}
 }
+// T14G4 resetfix1 counters: recoveries in the shared domain, saves refused (engine
+// already unconfigured), sibling restores, sibling resets run, resubmits.
+static uint32_t tglSharedCounts[5];
 static size_t t14CSBSnapDump(char *out,size_t size) {
  size_t used=0;uint64_t now;clock_get_uptime(&now);
+ const int c=snprintf(out,size," t14shared=%u,%u,%u,%u,%u",tglSharedCounts[0],tglSharedCounts[1],
+  tglSharedCounts[2],tglSharedCounts[3],tglSharedCounts[4]);
+ if (c<0 || static_cast<size_t>(c)>=size) return 0;
+ used=c;
  for (unsigned e=0;e<arrsize(t14CSBSnaps);++e) {
   const auto &s=t14CSBSnaps[e];if (!s.count) continue;
   uint64_t ns=0;absolutetime_to_nanoseconds(now>s.t ? now-s.t : 0,&ns);
@@ -17032,9 +17046,10 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
  }
  IORegistryEntry::getRegistryRoot()->setProperty("TGLCSB12ModePatched",ok);
  // The original reset writes head/tail itself before context replay. Keep those
- // stores but change their reset value, so it cannot undo initialize() above.
+ // stores but load the head initialize() just set (mov eax,[rdi+1C04]; nop5), so
+ // the native code cannot undo it for any start index.
  const uint8_t find[] {0xB8,7,0,0,0,0x89,0x87,4,0x1C,0,0};
- const uint8_t replace[] {0xB8,11,0,0,0,0x89,0x87,4,0x1C,0,0};
+ const uint8_t replace[] {0x8B,0x87,4,0x1C,0,0,0x0F,0x1F,0x44,0,0};
  auto site=reinterpret_cast<uint8_t *>(address+0x3A3A4);
  ok=ok && !memcmp(site,find,sizeof(find));patcher.clearError();
  if (ok) {
@@ -17044,6 +17059,14 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
  }
  if (ok) ok=patcher.routeMultiple(index,routes,arrsize(routes),address,size);
  auto root=IORegistryEntry::getRegistryRoot();root->setProperty("TGLCSB12Routed",ok);
+ {
+  const auto submit=patcher.solveSymbol<mach_vm_address_t>(index,"__ZN26IGHardwareCommandStreamer514submitExecListEj",address,size);
+  patcher.clearError();
+  tglSharedSubmit=reinterpret_cast<void (*)(void *,uint32_t)>(submit);
+  tglSharedEnabled=ok && submit==address+0x3A65A && !checkKernelArgument("-wex-no-shared-reset");
+  root->setProperty("T14SharedResetEnabled",tglSharedEnabled);
+  if (auto live=OSSerializer::forTarget(nullptr,tglSharedSerialize)) {root->setProperty("T14SharedResetLive",live);live->release();}
+ }
  if (ok) {
   auto data=OSSerializer::forTarget(nullptr,tglCSBSerialize);
   if (data) {root->setProperty("TGLCSB12Live",data);data->release();}
@@ -17080,10 +17103,76 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
  return ok;
 }
 void XE::wrapTGLCSBWake(void *streamer) { tglCSBRingMark(streamer,0xF0);t14CSBInitWithSnapshot(streamer,0xF0); }
+// T14G4 resetfix1: see kern_tgl_shared_reset.hpp. Begin runs before the native
+// reset, while the innocent engine is still configured. The native code calls
+// processGPUReset for the guilty engine after GDRST and its register restore, with
+// forcewake held and scheduling paused; that is where the sibling is repaired.
+static TGLSharedReset::Saved tglSharedSaved[2];
+static volatile uint32_t tglSharedGuilty=UINT32_MAX;
+static bool tglSharedEnabled;
+static void (*tglSharedSubmit)(void *,uint32_t);
+static void tglSharedResetBegin(void *channel) {
+ tglSharedGuilty=UINT32_MAX;
+ if (!tglSharedEnabled || !channel) return;
+ auto ring=TGLRecovery::field<uint8_t *>(channel,0x130);if (!ring) return;
+ const unsigned guilty=TGLRecovery::field<uint8_t>(ring,0x40);
+ auto owner=TGLRecovery::field<uint8_t *>(ring,0x10);
+ auto bar=TGLRecovery::field<volatile uint8_t *>(ring,0x50);
+ if (guilty>1 || TGLRecovery::field<uint32_t>(ring,0x70)!=TGLSharedReset::Domain || !owner || !bar ||
+  (TGLRecovery::field<uint64_t>(owner,0x1300)&3)!=3) return;
+ __sync_fetch_and_add(&tglSharedCounts[0],1);
+ tglCSBForceWake[0](owner,true,7);
+ // Both: the guilty engine's list is only used for what the donor omits. A failed
+ // save keeps the last good copy, which is constant driver configuration.
+ for (unsigned e=0;e<2;++e)
+  if (!TGLSharedReset::save(tglSharedSaved[e],e,[&](uint32_t reg) {return *reinterpret_cast<volatile uint32_t *>(bar+reg);}))
+   __sync_fetch_and_add(&tglSharedCounts[1],1);
+ tglCSBForceWake[0](owner,false,7);
+ tglSharedGuilty=guilty;
+}
+static void tglSharedResetEnd() {tglSharedGuilty=UINT32_MAX;}
 void XE::wrapTGLCSBReset(void *streamer) {
+ unsigned engine=0xFF;
+ if (auto descriptor=*reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(streamer)+0x28)) engine=descriptor[0];
+ void *sibling=nullptr;
+ if (engine<2 && engine==tglSharedGuilty) {
+  tglSharedGuilty=UINT32_MAX;
+  const unsigned other=1-engine;
+  auto owner=*reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(streamer)+0x10);
+  auto bar=*reinterpret_cast<volatile uint8_t **>(owner+0x1240);
+  auto write=[&](uint32_t reg,uint32_t value) {*reinterpret_cast<volatile uint32_t *>(bar+reg)=value;};
+  // A CCS reset also needs its own full list: the donor's save may have read an
+  // engine that an earlier RCS reset had already wiped.
+  if (engine==1) TGLSharedReset::restore(tglSharedSaved[1],1,write);
+  if (TGLSharedReset::restore(tglSharedSaved[other],other,write)) {
+   (void)*reinterpret_cast<volatile uint32_t *>(bar+(other ? 0x1A080 : 0x2080)); // posting read
+   __sync_fetch_and_add(&tglSharedCounts[2],1);
+   if (tglCSBEngines[other].hardwareReady) sibling=tglCSBEngines[other].streamer;
+  }
+ }
  tglCSBRingMark(streamer,0xF1);
  t14CSBInitWithSnapshot(streamer,0xF1);
  FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(streamer);
+ if (!sibling) return;
+ // The sibling's running context died with the domain. Give it the same native
+ // handling as the guilty engine: native replays the context in its active bank.
+ tglCSBRingMark(sibling,0xF1);
+ t14CSBInitWithSnapshot(sibling,0xF1);
+ auto s=static_cast<uint8_t *>(sibling);
+ const auto active=*reinterpret_cast<uint32_t *>(s+0x50);
+ const bool running=active<2 && *reinterpret_cast<void **>(s+0x30+active*16);
+ FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(sibling);
+ __sync_fetch_and_add(&tglSharedCounts[3],1);
+ // Native returns early with nothing in the active bank. If a first submission was
+ // still unacknowledged (+1C3C clear, item in the other bank), it was lost: resend.
+ if (!running && active<2 && !s[0x1C3C] && *reinterpret_cast<void **>(s+0x30+(1-active)*16)) {
+  tglSharedSubmit(sibling,0x80);
+  __sync_fetch_and_add(&tglSharedCounts[4],1);
+ }
+}
+static bool tglSharedSerialize(void *,void *,OSSerialize *serializer) {
+ auto data=OSData::withBytes(tglSharedCounts,sizeof(tglSharedCounts));if (!data) return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
 }
 void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
  TGLCSBIO io(streamer,flags);auto &engine=tglCSBEngines[io.engine];
