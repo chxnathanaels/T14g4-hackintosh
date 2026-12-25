@@ -30,7 +30,9 @@ jobs:
         continue-on-error: true
         run: python3 tools/test.py
       - name: Build RELEASE
-        run: python3 tools/build.py --release --output build/RELEASE
+        run: |
+          python3 tools/build.py --release --output build/RELEASE
+          ! nm -u build/RELEASE/WhateverXe.kext/Contents/MacOS/WhateverXe | grep -E 'GLOBAL__N|tglShared'
       - name: Commit binaries back
         run: |
           ls -R build/RELEASE | head -20

@@ -16941,7 +16941,6 @@ static void t14CSBInitWithSnapshot(void *streamer,uint8_t kind) {
 static uint32_t tglSharedCounts[5];
 static bool tglSharedEnabled;
 static void (*tglSharedSubmit)(void *,uint32_t);
-static bool tglSharedSerialize(void *,void *,OSSerialize *serializer);
 static size_t t14CSBSnapDump(char *out,size_t size) {
  size_t used=0;uint64_t now;clock_get_uptime(&now);
  const int c=snprintf(out,size," t14shared=%u,%u,%u,%u,%u",tglSharedCounts[0],tglSharedCounts[1],
@@ -16986,6 +16985,7 @@ bool tglCSBSerialize(void *,void *,OSSerialize *serializer) {
 }
 }
 
+static bool tglSharedSerialize(void *,void *,OSSerialize *serializer);
 bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t address,size_t size) {
  KernelPatcher::RouteRequest routes[] {
   {"__ZN26IGHardwareCommandStreamer54initEP22IOGraphicsAccelerator2P10IOWorkLoopP12IGScheduler510IGHwCsType",wrapTGLCSBInit,orgTGLCSBInit},
