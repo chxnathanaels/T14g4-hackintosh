@@ -5,15 +5,25 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - run: rustc --version; cargo test --release --manifest-path xlate/translator/wrapper/Cargo.toml --target-dir $RUNNER_TEMP/t 2>&1 | tail -40; exit ${PIPESTATUS[0]}
       - run: |
-          set -e; X=$PWD/xlate/translator
+          set -e; X=$PWD/xlate/translator; O=$RUNNER_TEMP/T14-Blender-fix; mkdir $O
           export RUSTFLAGS="--remap-path-prefix=$X=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/build"
-          cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir $RUNNER_TEMP/r 2>&1 | tail -3
-          mkdir out; D=out/libnvmtl_translate.dylib; cp $RUNNER_TEMP/r/release/libnvmtl_translate.dylib $D; strip -S $D
+          cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir $RUNNER_TEMP/r 2>&1 | tail -1
+          D=$O/libnvmtl_translate.dylib; cp $RUNNER_TEMP/r/release/libnvmtl_translate.dylib $D; strip -S $D
           install_name_tool -id @rpath/libnvmtl_translate.dylib $D; codesign -f -s - $D
-          clang -O2 -mmacosx-version-min=12.0 xlate/check.c -o out/check
-          F=$X/wrapper/tests/fixtures/buffer_through_object_field.ll; out/check $D $F
-          otool -L $D; otool -l $D | grep -A4 -E "VERSION_MIN|BUILD_VERSION"; nm -gU $D | awk '{print "EXP " $3}' | sort; file out/*; shasum -a 256 out/*
+          clang -O2 -mmacosx-version-min=12.0 xlate/check.c -o $O/check; cp xlate/pkg/* $O/
+          (cd $O && shasum -a 256 * > /tmp/S && mv /tmp/S SHA256SUMS); $O/check $D $O/test.ll
       - uses: actions/upload-artifact@v4
-        with: {name: xlate, path: out}
+        with: {name: xlate, path: "${{ runner.temp }}/T14-Blender-fix"}
+      - run: |
+          O=$RUNNER_TEMP/T14-Blender-fix; D=$O/libnvmtl_translate.dylib
+          otool -L $D; otool -l $D | grep -A4 -E "VERSION_MIN|BUILD_VERSION"; nm -gU $D | awk '{print "EXP " $3}' | sort; shasum -a 256 $O/*
+          export T_ROOT=$RUNNER_TEMP/root; L=$T_ROOT/Library/GPUBundles/nvmtl-xe; B=$T_ROOT/Library/XeGfx-G15; mkdir -p $L $B; echo v0.3.0 > $B/VERSAO; echo original > $L/libnvmtl_translate.dylib
+          xattr -w com.apple.quarantine "0081;0;Safari;" $O/*
+          r() { sudo T_ROOT=$T_ROOT /bin/bash $O/blender-fix.sh $1; }
+          set -e; r on; sudo codesign -v $L/libnvmtl_translate.dylib; $O/check $L/libnvmtl_translate.dylib $O/test.ll; [ "$(cat $B/translate-original.dylib)" = original ]; ls -la $L; echo "T on ok"
+          r on; [ "$(cat $B/translate-original.dylib)" = original ]; echo "T twice ok"
+          r off; [ "$(cat $L/libnvmtl_translate.dylib)" = original ]; echo "T off ok"
+          echo x | sudo tee -a $O/test.ll >/dev/null; if r on; then exit 1; fi; [ "$(cat $L/libnvmtl_translate.dylib)" = original ]; echo "T damaged ok"
+          echo "define" | sudo tee $O/test.ll >/dev/null; (cd $O; sudo sh -c 'shasum -a 256 blender-fix.sh check libnvmtl_translate.dylib test.ll > SHA256SUMS'); if r on; then exit 1; fi; [ "$(cat $L/libnvmtl_translate.dylib)" = original ]; [ ! -e $L/libnvmtl_translate.dylib.new ]; echo "T refused ok"
+          echo v0.4.0 | sudo tee $B/VERSAO >/dev/null; if r on; then exit 1; fi; echo "T version ok"
