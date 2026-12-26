@@ -1,0 +1,19 @@
+name: XeGfx shader translator
+on: {push: {branches: [xegfx-blender-fix]}}
+jobs:
+  b:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc --version; cargo test --release --manifest-path xlate/translator/wrapper/Cargo.toml --target-dir $RUNNER_TEMP/t 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+      - run: |
+          set -e; X=$PWD/xlate/translator
+          export RUSTFLAGS="--remap-path-prefix=$X=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/build"
+          cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir $RUNNER_TEMP/r 2>&1 | tail -3
+          mkdir out; D=out/libnvmtl_translate.dylib; cp $RUNNER_TEMP/r/release/libnvmtl_translate.dylib $D; strip -S $D
+          install_name_tool -id @rpath/libnvmtl_translate.dylib $D; codesign -f -s - $D
+          clang -O2 -mmacosx-version-min=12.0 xlate/check.c -o out/check
+          F=$X/wrapper/tests/fixtures/buffer_through_object_field.ll; out/check $D $F
+          otool -L $D; otool -l $D | grep -A4 -E "VERSION_MIN|BUILD_VERSION"; nm -gU $D | awk '{print "EXP " $3}' | sort; file out/*; shasum -a 256 out/*
+      - uses: actions/upload-artifact@v4
+        with: {name: xlate, path: out}
