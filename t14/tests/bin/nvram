@@ -1,2 +1,7 @@
 #!/bin/bash
+# $ST/starts: what XeGfx's start counter answers, one number per call; the last one stays
 echo "nvram $*" >>"$ST/log"
+if [ "$*" = xegfx-boot-starts ]; then
+  [ -f "$ST/starts" ] || { echo "nvram: Error getting variable" >&2; exit 1; }
+  read -r a b <"$ST/starts"; [ -z "$b" ] || echo "$b" >"$ST/starts"; printf 'xegfx-boot-starts\t%%0%s\n' "$a"
+fi

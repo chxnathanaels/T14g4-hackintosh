@@ -27,13 +27,19 @@ if [ -x /usr/libexec/PlistBuddy ]; then
   ok "  right boot arguments" '[ "$(args "$OC/config.plist")" = "$(args "$M/config.orig" | sed "s/ -s0ixdbg//; s/ -s0ixpcidump//") s0ixd3skip=a76d,51fc -xefbsleep xegfxboost=1500" ]'
   ok "  sleep helper and mic driver are the new ones" '[ "$(v "$OC/Kexts/S0ixStandby.kext")$(v "$T14_ROOT/Library/Extensions/LatSOFAudio.kext")" = newnew ]'
   ok "  the old ones are saved" '[ "$(v "$T14_ROOT/Library/XeGfx-G15/t14/before/S0ixStandby.kext")$(v "$T14_ROOT/Library/XeGfx-G15/t14/before/LatSOFAudio.kext")" = oldold ] && cmp -s "$M/config.orig" "$T14_ROOT/Library/XeGfx-G15/t14/before/config.plist"'
-  ok "  trial before the install, logger file, sleep settings" '[ "$(grep -n "ensaio\|instalar" "$ST/log" | cut -d: -f2 | tr "\n" ,)" = "ensaio,instalar," ] && [ -f "$T14_ROOT/Library/XeGfx-G15/sem-sonda" ] && [ $(L "hibernatemode 0 standby 0") = 1 ]'
+  ok "  trial before the install, logger file, sleep settings" '[ "$(grep -n "ensaio\|instalar" "$ST/log" | cut -d: -f2 | tr "\n" ,)" = "ensaio,instalar," ] && [ -f "$T14_ROOT/Library/XeGfx-G15/sem-sonda" ] && [ $(L "pmset -a [a-z]* 0") = 5 ]'
   A1=$(args "$OC/config.plist"); O=$(t install 2>&1)
   ok "install twice: same arguments, the first copy is kept" '[ "$(args "$OC/config.plist")" = "$A1" ] && cmp -s "$M/config.orig" "$T14_ROOT/Library/XeGfx-G15/t14/before/config.plist"'
   O=$(t undo 2>&1); ok "undo: config and sleep helper as before" 'cmp -s "$M/config.orig" "$OC/config.plist" && [ "$(v "$OC/Kexts/S0ixStandby.kext")" = old ] && [ ! -f "$T14_ROOT/Library/XeGfx-G15/sem-sonda" ]'
   for w in ensaio instalar; do new; O=$(INST_FAIL=$w t install 2>&1); ok "XeGfx's $w fails: config, sleep helper and mic driver untouched" 'echo "$O" | grep -q STOPPED && cmp -s "$M/config.orig" "$OC/config.plist" && [ "$(v "$OC/Kexts/S0ixStandby.kext")$(v "$T14_ROOT/Library/Extensions/LatSOFAudio.kext")" = oldold ]'; done
   new; echo x >>"$M/pack/extras/S0ixStandby.kext/v"; O=$(t install 2>&1); ok "damaged download: stops before anything" 'echo "$O" | grep -q "damaged" && cmp -s "$M/config.orig" "$OC/config.plist" && [ $(L ensaio) = 0 ]'
   new; plutil -replace "NVRAM.Add.7C436110-AB2A-4BBB-A880-FE41995C9F82.boot-args" -string "keepsyms=1 -allow3d" "$OC/config.plist"; cp "$OC/config.plist" "$M/config.orig"; O=$(t install 2>&1); ok "a WEX config: stops, nothing changed" 'echo "$O" | grep -q "not set for XeGfx" && cmp -s "$M/config.orig" "$OC/config.plist" && [ $(L ensaio) = 0 ]'
+  new; xattr -r -w com.apple.quarantine "0081;00000000;Safari;" "$M/pack"; hdiutil create -quiet -size 64m -fs "MS-DOS FAT32" -volname T14EFI "$M/efi.dmg"; mkdir "$M/efi"
+  hdiutil attach -quiet -nobrowse -mountpoint "$M/efi" "$M/efi.dmg" && cp -R "$OC" "$M/efi/OC" && OC=$M/efi/OC
+  O=$(t install 2>&1); ls -laR "$OC/Kexts" | sed 's/^/     | /'
+  ok "EFI on FAT, files with Safari's mark: replaced, no ._ files in it" 'mount | grep "$M/efi" | grep -q msdos && echo "$O" | grep -q "^DONE" && [ "$(v "$OC/Kexts/S0ixStandby.kext")" = new ] && [ -z "$(find "$OC/Kexts" -name "._*")" ]'
+  O=$(t undo 2>&1); ok "  and back" 'cmp -s "$M/config.orig" "$OC/config.plist" && [ "$(v "$OC/Kexts/S0ixStandby.kext")" = old ]'
+  hdiutil detach -quiet -force "$M/efi"
   new; rm -r "$T14_ROOT/Library/Extensions/LatSOFAudio.kext"; O=$(t install 2>&1); ok "no mic driver installed: skipped" 'echo "$O" | grep -q "^DONE" && [ ! -e "$T14_ROOT/Library/Extensions/LatSOFAudio.kext" ]'
 fi
 enter() { local i; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo; done; }
@@ -41,7 +47,9 @@ B() { cat "$T14_ROOT/Library/XeGfx-G15/t14/bits" 2>/dev/null; }
 new; O=$(enter | t test 2>&1); echo "$O" | sed 's/^/     | /'
 ok "test, all fine: every setting" '[ "$(B)" = "249949 1" ] && [ "$(cat "$ST/debug.xefb_power")" = 249949 ] && [ "$(cat "$ST/debug.xegfx_pm")" = 1 ]'
 ok "  steps in order" '[ "$(grep "xefb_power=" "$ST/log" | cut -d= -f2 | tr "\n" " ")" = "0 69 4165 20573 249949 " ]'
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T14_ROOT/Library/XeGfx-G15/t14/live.txt" ] && break; /bin/sleep 1; done
 ok "  the log for the sleep test is there" '[ -s "$T14_ROOT/Library/XeGfx-G15/t14/live.txt" ] && grep -q "downs 1 ups 1" "$T14_ROOT/Library/XeGfx-G15/t14/live.txt"'
+ok "  before and now at the end" 'echo "$O" | grep -q "before: processor 3.21 W, whole laptop 6.0 W" && echo "$O" | grep -q "now:    processor 3.21 W"'
 ok "  watts of both kinds" 'echo "$O" | grep -q "processor 3.21 W, whole laptop 6.0 W, idle: C2: 9.50%"'
 /bin/sleep 8; ok "  the safety timers did not fire" '[ $(L REBOOT) = 0 ]'
 new; export NO_PSR=3; O=$(enter | t test 2>&1); ok "panel without self refresh: steps 2 and 3 left out, sleep settings kept" '[ "$(B)" = "229445 1" ] && echo "$O" | grep -q "skipped, it needs step 2" && echo "$O" | grep -q "err 3"'
@@ -49,6 +57,8 @@ new; export NO_QGV=1; O=$(enter | t test 2>&1); ok "memory speed part refused: t
 new; export STARVE=4096; O=$(enter | t test 2>&1); ok "the screen runs out of data with step 2: that step goes back" '[ "$(B)" = "229445 1" ] && echo "$O" | grep -q "ran out of data"'
 new; export PANEL_ERR=5; O=$(enter | t test 2>&1); ok "screen back but with an error: no screen-off in sleep" '[ "$(B)" = "20573 1" ]'
 new; export NO_PM=1; O=$(enter | t test 2>&1); ok "GPU part refused: the rest is kept" '[ "$(B)" = "249949 0" ]'
+new; echo "1 1 1 0" >"$ST/starts"; O=$(enter | t test 2>&1); ok "start not confirmed yet: waits for it, then goes on" 'echo "$O" | grep -q "still checking this start" && [ "$(B)" = "249949 1" ] && [ "$(cat "$ST/starts")" = 0 ]'
+new; O=$(enter | t test 2>&1); ok "start confirmed: no waiting" '! echo "$O" | grep -q "still checking"'
 if [ -n "${SLOW:-}" ]; then
   new; O=$( (echo; echo; /bin/sleep 60) | t test 2>&1 & p=$!; /bin/sleep 48; cat "$ST/debug.xefb_power" >"$M/mid"; wait $p); ok "no answer: the step goes back" 'echo "$O" | grep -q "Went back to how it was"'
 fi

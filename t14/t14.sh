@@ -41,9 +41,21 @@ newargs() {                                       # the boot arguments on stdin,
   echo "${new# } s0ixd3skip=a76d,51fc -xefbsleep xegfxboost=1500"
 }
 swapkext() {                                      # new, old: a copy next to it first, then the change
-  local n=$1 o=$2
-  rm -rf "$o.new" && cp -R "$n" "$o.new" && diff -r "$n" "$o.new" >/dev/null || { rm -rf "$o.new"; return 1; }
+  local n=$1 o=$2                                 # on the EFI (FAT) macOS keeps extended attributes in ._ files: not wanted there
+  rm -rf "$o.new" && cp -RX "$n" "$o.new" && find "$o.new" -name '._*' -type f -exec rm -f {} + &&
+    diff -r -x '._*' "$n" "$o.new" >/dev/null || { rm -rf "$o.new"; return 1; }
   rm -rf "$o" && mv "$o.new" "$o"
+}
+# XeGfx counts a start as failed until the desktop has been up for 3 minutes. A restart before that makes it sit out the
+# next one, so wait for it.
+settled() {
+  local i
+  for i in $(seq 1 66); do
+    case "$(nvram xegfx-boot-starts 2>/dev/null | awk '{ print $2 }')" in ''|%00|%80) return 0;; esac
+    [ "$i" != 1 ] || echo "  XeGfx is still checking this start. Waiting for it, up to 5 minutes..."
+    sleep 5
+  done
+  echo "  XeGfx did not confirm this start. If the next one comes up slow and plain, restart once more."
 }
 install() {
   root install
@@ -84,11 +96,11 @@ install() {
   swapkext "$X/S0ixStandby.kext" "$OC/Kexts/S0ixStandby.kext" || stop "could not write the sleep helper to the EFI. The config was not changed. DON'T RESTART YET, send me this."
   cp "$T/config.plist" "$C" && cmp -s "$T/config.plist" "$C" || { cp "$BK/config.plist" "$C"; stop "could not write the config, the old one is back. DON'T RESTART YET, send me this."; }
   touch "$B/sem-sonda"                            # XeGfx's logger stops 3 minutes after the start instead of running for an hour
-  pmset -a hibernatemode 0 standby 0 autopoweroff 0 powernap 0 tcpkeepalive 0 >/dev/null 2>&1
+  local k; for k in hibernatemode standby autopoweroff powernap tcpkeepalive; do pmset -a $k 0 >/dev/null 2>&1; done
   rm -f "$LD" "$S/bits" "$S/pending"
   sync; rm -rf "$T"
-  echo; echo "boot-args: $new"
-  echo; echo "DONE. Restart now. The first start is slow, because XeGfx builds its shaders again."
+  echo; echo "boot-args: $new"; echo; settled
+  echo "DONE. Restart now. The first start is slow, because XeGfx builds its shaders again."
 }
 
 # ---------------------------------------------------------------- measuring
@@ -99,24 +111,30 @@ battery() {
     $1 == "\"InstantAmperage\"" { a = s($3); ha = 1 } $1 == "\"Amperage\"" { b = s($3) } $1 == "\"Voltage\"" { v = $3 }
     END { if (!ha) a = b; if (v > 0) printf "%.2f\n", a * v / 1000000 }'
 }
+cursor() { { printf '\033[?25%s' "$1" >/dev/tty; } 2>/dev/null; }     # l: hidden, h: shown. A blinking one wakes the screen
 measure() {                                       # one line: watts of the processor, of the whole laptop, idle states
-  local i w f=$1; : >"$f.b"
+  local i w f=$1; : >"$f.b"; cursor l
   powermetrics -n 1 -i 15000 --samplers cpu_power >"$f.p" 2>/dev/null & local p=$!
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; w=$(battery); [ -z "$w" ] || echo "$w" >>"$f.b"; done
-  wait $p 2>/dev/null
+  wait $p 2>/dev/null; cursor h
   local cpu cst bat
   cpu=$(sed -nE 's/.*package power[^:]*: *([0-9.]+) *W.*/\1/p' "$f.p" | head -1)
   cst=$(sed -nE 's/^Package 0 C-state residency: *([0-9.]+%) *\((.*)\).*/\2/p' "$f.p" | head -1)
   bat=$(tail -10 "$f.b" | awk '$1 < 0 { s -= $1; n++ } END { if (n > 5) printf "%.1f", s / n }')
-  echo "  processor ${cpu:-?} W, whole laptop ${bat:-?} W${cst:+, idle: $cst}"
+  MEAS="processor ${cpu:-?} W, whole laptop ${bat:-?} W"; [ -n "$M0" ] || M0=$MEAS
+  echo "  $MEAS${cst:+, idle: $cst}"
 }
+M0= MEAS=
 hands() { echo "  Measuring: hands off for 15 seconds..."; }
 
 # Keeps the drivers' last words on disk during the sleep test, for 40 minutes: after a wake with a black screen and a
 # forced power-off this is all that is left. The report includes it.
 blackbox() {
   ( trap '' HUP; for i in $(seq 1 240); do
-      { date; get debug.xefb_power; get debug.xefb_sleep_info; get debug.xefb_power_info; get debug.xegfx_pm_info; dmesg | tail -150; } >"$S/live.new" 2>&1
+      { date; get debug.xefb_power; get debug.xegfx_pm_info; get debug.xefb_sleep_info
+        # this one reads the screen's registers: only while it is on
+        case "$(get debug.xefb_sleep_info)" in *"| state 2 "*) get debug.xefb_power_info;; esac
+        dmesg | tail -150; } >"$S/live.new" 2>&1
       mv -f "$S/live.new" "$S/live.txt"; sync; sleep 10
     done ) </dev/null >/dev/null 2>&1 &
 }
@@ -128,7 +146,7 @@ starved() { get debug.xefb_power_info | sed -nE 's/.* arb [0-9a-f]+ status ([0-9
 # taking the guard away can never set it off.
 guard() { G="$T/armed.$RANDOM$RANDOM"; : >"$G"; ( trap '' HUP INT TERM; sleep "$1"; [ ! -f "$G" ] || { sync; reboot; } ) >/dev/null 2>&1 & }
 unguard() { [ -z "${G:-}" ] || rm -f "$G"; G=; }
-leave() { rm -f "$T"/armed.* 2>/dev/null; put debug.xefb_power "$OK"; echo; echo "Stopped. The step you were in went back, the ones before it stay on until you restart."; exit 1; }
+leave() { rm -f "$T"/armed.* 2>/dev/null; cursor h; put debug.xefb_power "$OK"; echo; echo "Stopped. The step you were in went back, the ones before it stay on until you restart."; exit 1; }
 OK=0
 try() {                                           # title, bits to add, question, seconds until a restart (0: none)
   local want=$((OK | $2))
@@ -152,6 +170,7 @@ test_() {
   exec > >(tee "$S/test.txt") 2>&1
   trap leave INT TERM HUP
   caffeinate -dis -w $$ >/dev/null 2>&1 &
+  settled
   echo "Save your work first. The screen may blink or go black: just wait, it comes back by itself."
   echo "For real battery numbers, unplug the charger."
   printf 'Press Enter to start: '; read -r _
@@ -193,6 +212,8 @@ test_() {
   [ -z "$panel" ] || { put debug.xefb_power $((OK | PANEL | REFCLK | DC9)) && OK=$((OK | PANEL | REFCLK | DC9)); }
   echo "$OK ${gpu:-0}" >"$S/bits"; rm -rf "$T"; sync; blackbox
   echo; echo "RESULT: power settings $OK, GPU off in sleep: ${gpu:-0}. They are on now, until you restart."
+  echo "  before: $M0"
+  echo "  now:    $MEAS"
   echo
   echo "Now the real sleep: unplug the charger, close the lid for at least 5 minutes, open it."
   echo "If the screen stays black: wait 30 seconds, then hold the power button. The next start is normal, nothing is kept yet."
@@ -245,12 +266,12 @@ undo() {
   root undo; efi; [ -f "$BK/config.plist" ] || stop "nothing saved to go back to."
   swapkext "$BK/S0ixStandby.kext" "$OC/Kexts/S0ixStandby.kext" && cp "$BK/config.plist" "$C" && cmp -s "$BK/config.plist" "$C" || stop "could not write to the EFI."
   rm -f "$LD" "$S/pending" "$B/sem-sonda"; sync
-  echo "DONE. The boot arguments and the sleep helper are as before. XeGfx 0.3.0 stays. Restart."
+  echo "DONE. The boot arguments and the sleep helper are as before. XeGfx 0.3.0 and the new microphone driver stay. Restart."
 }
 
 # ---------------------------------------------------------------- report
 report() {
-  root report
+  root report; echo "Collecting, about 10 seconds..."
   local u; u=${SUDO_USER:-$(stat -f %Su /dev/console 2>/dev/null)}; local d; d=$(eval echo "~$u")/Desktop; [ -d "$d" ] || d=/tmp
   local f="$d/t14-report.txt" s0; s0=$(ioreg -rc S0ixStandby -d1 -w0 2>/dev/null)
   {
@@ -266,6 +287,9 @@ report() {
     echo "== sleep helper"; echo "$s0"
     echo "== settings"; pmset -g; pmset -g assertions | sed -n 1,14p
     echo "== last sleeps"; pmset -g log | grep -E " (Sleep|Wake|DarkWake|Failure|WakeDetails|WakeTime) " | tail -60
+    echo "== what keeps the processor busy"
+    powermetrics -n 1 -i 8000 --samplers cpu_power,interrupts,tasks --show-process-energy 2>/dev/null |
+      awk '/^\*\*\* Running tasks/ { t = 1 } /^\*\*\*\*/ { t = 0 } NF && (!t || ++n <= 40)'
     echo "== test"; cat "$S/test.txt" 2>/dev/null; echo "== at start"; tail -20 "$S/power.log" 2>/dev/null
     echo "== log of the sleep test"; cat "$S/live.txt" 2>/dev/null
     echo "== driver log"; dmesg 2>/dev/null | grep -E "XeGfxIntelFB|xegfx: sleep|XeGfx: sleep|LatSOF: (sleep|DSP|wake)|S0ix" | tail -150
