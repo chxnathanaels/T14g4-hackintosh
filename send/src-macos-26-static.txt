@@ -1,0 +1,1 @@
+CAP device Apple Paravirtual device class AppleParavirtDevice unified 1 tier 1
