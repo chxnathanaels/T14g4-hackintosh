@@ -1,0 +1,28 @@
+name: IntelHybridCores script test
+on: {push: {branches: [t14-cpu-test]}}
+jobs:
+  t:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -e; codesign -v cpu/IntelHybridCores.kext && echo "SIGN ok"
+          W=$(cd $(mktemp -d) && pwd -P); hdiutil create -quiet -size 64m -fs "MS-DOS FAT32" -volname T14 $W/e.dmg; mkdir $W/e; hdiutil attach -quiet -nobrowse -mountpoint $W/e $W/e.dmg
+          export OC=$W/e/OC; mkdir -p $OC/Kexts/IntelHybridCores.kext; echo old > $OC/Kexts/IntelHybridCores.kext/old
+          PB=/usr/libexec/PlistBuddy; A=$(printf 'cat')
+          cp t14/config-xegfx.plist $OC/config.plist; cp $OC/config.plist $W/orig
+          xattr -r -w com.apple.quarantine "0081;00000000;Safari;" cpu
+          sudo OC=$OC /bin/bash cpu/cpu.sh on
+          diff -r cpu/IntelHybridCores.kext $OC/Kexts/IntelHybridCores.kext && echo "KEXT ok"
+          python3 - $W/orig $OC/config.plist <<'P'
+          import plistlib,sys
+          a,b=[plistlib.load(open(f,'rb')) for f in sys.argv[1:]]
+          k=[i for i,(x,y) in enumerate(zip(a['Kernel']['Add'],b['Kernel']['Add'])) if x!=y]
+          assert len(k)==1; x=a['Kernel']['Add'][k[0]]; y=b['Kernel']['Add'][k[0]]
+          assert y['BundlePath']=='IntelHybridCores.kext' and x['Enabled'] is False and y['Enabled'] is True
+          x['Enabled']=True; assert a==b; print('CONFIG ok')
+          P
+          sudo OC=$OC /bin/bash cpu/cpu.sh off
+          python3 -c "import plistlib,sys;a,b=[plistlib.load(open(f,'rb')) for f in sys.argv[1:]];assert a==b;print('OFF ok')" $W/orig $OC/config.plist
+          plutil -replace Kernel.Add.21.Enabled -bool true $OC/config.plist; cp $OC/config.plist $W/c
+          if sudo OC=$OC /bin/bash cpu/cpu.sh on; then exit 1; fi; cmp $W/c $OC/config.plist && echo "REFUSES ok"
