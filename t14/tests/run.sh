@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests of t14.sh against a pretend Mac: run.sh <config.plist of the T14 on XeGfx>
-set -u; H=$(cd "$(dirname "$0")" && pwd); CFG=$1; W=$(mktemp -d "${TMPDIR:-/tmp}/t14t.XXXXXX"); FAIL=0
+set -u; H=$(cd "$(dirname "$0")" && pwd); CFG=$1; W=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/t14t.XXXXXX")" && pwd -P); FAIL=0
 ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; FAIL=1; fi; }
 new() { # a fresh Mac
   M=$W/m$RANDOM$RANDOM; export ST=$M/st T14_ROOT=$M/root OC=$M/oc T14_BIN=$H/bin; unset NO_PSR NO_QGV NO_PM STARVE PANEL_ERR
@@ -36,8 +36,10 @@ if [ -x /usr/libexec/PlistBuddy ]; then
   new; plutil -replace "NVRAM.Add.7C436110-AB2A-4BBB-A880-FE41995C9F82.boot-args" -string "keepsyms=1 -allow3d" "$OC/config.plist"; cp "$OC/config.plist" "$M/config.orig"; O=$(t install 2>&1); ok "a WEX config: stops, nothing changed" 'echo "$O" | grep -q "not set for XeGfx" && cmp -s "$M/config.orig" "$OC/config.plist" && [ $(L ensaio) = 0 ]'
   new; xattr -r -w com.apple.quarantine "0081;00000000;Safari;" "$M/pack"; hdiutil create -quiet -size 64m -fs "MS-DOS FAT32" -volname T14EFI "$M/efi.dmg"; mkdir "$M/efi"
   hdiutil attach -quiet -nobrowse -mountpoint "$M/efi" "$M/efi.dmg" && cp -R "$OC" "$M/efi/OC" && OC=$M/efi/OC
-  O=$(t install 2>&1); ls -laR "$OC/Kexts" | sed 's/^/     | /'
-  ok "EFI on FAT, files with Safari's mark: replaced, no ._ files in it" 'mount | grep "$M/efi" | grep -q msdos && echo "$O" | grep -q "^DONE" && [ "$(v "$OC/Kexts/S0ixStandby.kext")" = new ] && [ -z "$(find "$OC/Kexts" -name "._*")" ]'
+  cp -R "$M/pack/extras/S0ixStandby.kext" "$M/efi/plain"; ok "(the test disk is FAT and a plain copy leaves ._ files on it)" 'mount | grep -F "$M/efi" | grep -q msdos && [ -n "$(find "$M/efi/plain" -name "._*")" ]'
+  O=$(t install 2>&1)
+  ok "EFI on FAT, files with Safari's mark: installs" 'echo "$O" | grep -q "^DONE" && [ "$(v "$OC/Kexts/S0ixStandby.kext")" = new ]'
+  ok "  no ._ files in the sleep helper" '[ -z "$(find "$OC/Kexts/S0ixStandby.kext" -name "._*")" ]'
   O=$(t undo 2>&1); ok "  and back" 'cmp -s "$M/config.orig" "$OC/config.plist" && [ "$(v "$OC/Kexts/S0ixStandby.kext")" = old ]'
   hdiutil detach -quiet -force "$M/efi"
   new; rm -r "$T14_ROOT/Library/Extensions/LatSOFAudio.kext"; O=$(t install 2>&1); ok "no mic driver installed: skipped" 'echo "$O" | grep -q "^DONE" && [ ! -e "$T14_ROOT/Library/Extensions/LatSOFAudio.kext" ]'
