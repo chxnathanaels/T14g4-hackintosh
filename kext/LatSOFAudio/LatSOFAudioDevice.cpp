@@ -848,6 +848,12 @@ static bool gSleepImminent = false;
 //     they would otherwise be the cheapest possible way to hang a thread.
 static volatile bool gSleepPressure = false;
 
+// T14 Gen 4 patch: the DSP was powered down for a sleep (parkDSPGated). A real
+// wake rebuilds it through setPowerStateGated; if the sleep was called off,
+// jackPoll does after gDspParkTicks ticks. Gated except for the read-only use.
+static bool     gDspParked    = false;
+static unsigned gDspParkTicks = 0;
+
 // LATITUDE FORK patch-24: capture re-arm across sleep.
 //
 // The HAL plugin has no wake awareness at all — no interest notification, no
@@ -4293,6 +4299,7 @@ IOReturn LatSOFAudioDevice::setPowerStateGated(unsigned long powerStateOrdinal) 
     } else {
         gSleepImminent = false;   // round 4: unconditional — even on wakes
                                   // that skip re-init below
+        gDspParked = false;            // T14 patch: the re-init below rebuilds it
         publishSleepPressure(false);   // patch-69: wake arm releases the latch
                                   // even if the general-interest wake notice
                                   // never arrived (e.g. BAR remap failure path)
@@ -4405,6 +4412,64 @@ void LatSOFAudioDevice::publishSleepPressure(bool on) {
     gSleepPressureDevice = on;
 }
 
+// T14 Gen 4 patch: DSP cores off before the controller goes to D3.
+//
+// shutdownForSleepGated leaves the hardware alone because "PCI D3 powers down
+// DSP + HDA". That holds when the sleep cuts the platform's power (S3). This
+// laptop sleeps in S0 (macOS Deep Idle on Modern Standby firmware): D3hot
+// alone leaves the cores powered with the firmware running, so HDA_PGD0-3 are
+// still on at the halt and the chipset never reaches SLP_S0. Measured here:
+// without this driver one sleep had only CNVI listed and reached S0i2.0; both
+// sleeps with it had all four HDA domains on and 0 s of SLP_S0.
+//
+// Linux takes the cores down first, for S0ix and S3 alike (hda_suspend ->
+// hda_dsp_ipc_int_disable, hda_dsp_core_reset_power_down): IPC interrupts off,
+// stall, reset, power off. Same order here, in BAR4 only, which is ours.
+//
+// When: at kIOMessageSystemWillSleep, which comes before any driver's power
+// change, so the function is still in D0 and decoding. That is why it is not
+// in setPowerState(0), where the bus may already be going down. The wait
+// loops are its own: poll32 gives up while gSleepPressure is set.
+IOReturn LatSOFAudioDevice::s_parkDSP(OSObject *o, void *, void *, void *, void *) {
+    LatSOFAudioDevice *self = OSDynamicCast(LatSOFAudioDevice, o);
+    return self ? self->parkDSPGated() : kIOReturnBadArgument;
+}
+
+IOReturn LatSOFAudioDevice::parkDSPGated() {
+    if (!pciDevice || !hdaBase || !dspBase) return kIOReturnNotReady;
+    const UInt32 pre = rd32(dspBase, DSP_ADSPCS);
+    if (pre == 0xFFFFFFFFU) {                      // BAR4 is not answering: leave it to D3, as before
+        setProperty("Sleep-Park", "skipped: DSP registers not readable");
+        return kIOReturnNotResponding;
+    }
+    UInt32 now = pre;
+    if (pre & ADSPCS_CPA(0xF)) {
+        // our own capture DMA first. isCapturing stays set: shutdownForSleepGated
+        // turns it into the latch that starts the capture again after the wake
+        if (isCapturing)
+            wr8(hdaBase, capSd, rd8(hdaBase, capSd) & ~(UInt8)(SD_CTL_RUN | SD_CTL_IOCE | 0x08 | 0x10));
+        wr32(dspBase, IPC_HIPCCTL, 0);
+        wr32(dspBase, DSP_ADSPIC, 0);
+        wr32(dspBase, DSP_ADSPCS, pre | ADSPCS_CSTALL(0xF));
+        wr32(dspBase, DSP_ADSPCS, pre | ADSPCS_CSTALL(0xF) | ADSPCS_CRST(0xF));
+        for (UInt32 t = 0; t < 50000 && (rd32(dspBase, DSP_ADSPCS) & ADSPCS_CRST(0xF)) != ADSPCS_CRST(0xF); t += 100) IODelay(100);
+        wr32(dspBase, DSP_ADSPCS, (pre | ADSPCS_CSTALL(0xF) | ADSPCS_CRST(0xF)) & ~ADSPCS_SPA(0xF));
+        for (UInt32 t = 0; t < 50000; t += 100) {
+            now = rd32(dspBase, DSP_ADSPCS);
+            if (!(now & ADSPCS_CPA(0xF))) break;
+            IODelay(100);
+        }
+    }
+    hwReady = false;                               // nothing talks to the DSP until it is rebuilt
+    gDspParked = true;
+    gDspParkTicks = 0;
+    char st[64];
+    snprintf(st, sizeof(st), "ADSPCS 0x%08x -> 0x%08x, cores %s", (unsigned)pre, (unsigned)now,
+             (now & ADSPCS_CPA(0xF)) ? "STILL ON" : "off");
+    setProperty("Sleep-Park", st);
+    return (now & ADSPCS_CPA(0xF)) ? kIOReturnTimeout : kIOReturnSuccess;
+}
+
 void LatSOFAudioDevice::handleWillSleepGated() {
     gSleepImminent = true;   // round 4: park the resume executor (see latch)
     publishSleepPressure(true);   // patch-69: re-assert under the gate (serialized world)
@@ -4460,6 +4525,18 @@ IOReturn LatSOFAudioDevice::sPowerInterestHandler(void *target, void *refCon,
                                             // and abort
         self->handleWillSleepGated();   // memory-only (see above); name
                                        // kept, gate-free since patch-69
+        // T14 Gen 4 patch: the DSP off, see parkDSPGated. attemptAction never
+        // waits for the workloop, so a wedged one still cannot hold the PM
+        // thread (patch-69's rule): the latch above ends any poll loop within
+        // half a millisecond, and after 200 ms the sleep goes on without this.
+        if (self->commandGate) {
+            IOReturn r = kIOReturnCannotLock;
+            for (int i = 0; i < 40 && r == kIOReturnCannotLock; i++) {
+                r = self->commandGate->attemptAction(&LatSOFAudioDevice::s_parkDSP);
+                if (r == kIOReturnCannotLock) IOSleep(5);
+            }
+            if (r == kIOReturnCannotLock) IOLog("LatSOF: sleep: workloop busy, DSP left on\n");
+        }
     } else if (messageType == kIOMessageSystemWillPowerOn ||
                messageType == kIOMessageSystemHasPoweredOn ||
                messageType == kIOMessageSystemWillNotSleep) {
@@ -4578,6 +4655,19 @@ void LatSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
     if (gSleepPressure) {
         if (sender) sender->setTimeoutMS(500);
         return;
+    }
+
+    // T14 Gen 4 patch: the DSP was put down for a sleep that did not happen (a
+    // real wake raises gWakeReinitPending itself, long before this). Rebuild it
+    // as a wake does; a capture that was running is started again with it.
+    if (gDspParked && !gWakeReinitPending && ++gDspParkTicks >= 6) {
+        gDspParked = false;
+        gWasCapturing = gWasCapturing || isCapturing;
+        isCapturing = false;
+        gWakeReinitPending = true;
+        gWakeTries = 0; gWakeTickDivider = 0; gProgrammedWaits = 0;
+        gRecoveryEpisodes = 0; gHotRecovery = false;
+        IOLog("LatSOF: DSP was parked for a sleep that did not happen, rebuilding\n");
     }
 
     // LATITUDE FORK patch-22: wake re-init retry engine. Lives here because

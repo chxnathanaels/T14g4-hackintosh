@@ -178,6 +178,10 @@ private:
     IOReturn startCaptureGated();
     IOReturn stopCaptureGated();
     void     handleWillSleepGated();
+    // T14 Gen 4 patch: DSP cores off at kIOMessageSystemWillSleep, for a sleep
+    // that keeps the platform powered (S0ix)
+    IOReturn parkDSPGated();
+    static IOReturn s_parkDSP(OSObject *o, void *, void *, void *, void *);
     // Clamshell state change — fires on short clamshell close where the
     // system never reaches kIOMessageSystemWillSleep. Pauses HDA DMA so the
     // ring buffer can't loop audibly, and resumes it on open.
