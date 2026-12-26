@@ -4545,7 +4545,43 @@ bool XE::xelpInstallHostRPS(KernelPatcher &patcher,size_t index,mach_vm_address_
     return ready;
 }
 
+// T14G4 ccstest1, opt-in with -wex-no-ccs. The Metal driver's fillTextureData gives
+// single-level, single-sample Y-tiled colour textures an E2E CCS allocation. CapCut
+// transitions showed raw 64-byte-block data on Raptor Lake-U, as if a compressed
+// surface were read without its AUX state. Always take the driver's own "no colour
+// CCS" branch, the one mipmapped textures already use, so Metal and the kernel agree
+// that the texture has none. The signed file on disk is unchanged: the page is
+// patched after validation, when it is first mapped. Depth CCS is not touched.
+static mach_vm_address_t orgT14CSValidatePage;
+static uint32_t t14NoCCSCounts[2]; // pages seen, pages patched
+static void t14CSValidatePage(void *vp,void *pager,uint64_t offset,const void *data,int *validated,int *tainted,int *nx) {
+ FunctionCast(t14CSValidatePage,orgT14CSValidatePage)(vp,pager,offset,data,validated,tainted,nx);
+ if (offset!=0x23000 || !data) return;
+ static const uint8_t find[] {0x44,0x89,0xC8,0x83,0xC8,0x08,0x83,0xF8,0x0B,0x75,0x54,0x8B,0x45,0xB0,
+  0x0B,0x45,0xD0,0x83,0xF8,0x01,0x77,0x49,0x8B,0x86,0x80,0x0E,0,0};
+ auto site=static_cast<const uint8_t *>(data)+0x502;
+ if (memcmp(site,find,sizeof(find))) return;
+ __sync_fetch_and_add(&t14NoCCSCounts[0],1);
+ uint8_t replace[sizeof(find)];memcpy(replace,find,sizeof(find));
+ replace[9]=0xEB; // jne -> jmp
+ if (KernelPatcher::findAndReplace(const_cast<uint8_t *>(site),sizeof(find),find,sizeof(find),replace,sizeof(replace)))
+  __sync_fetch_and_add(&t14NoCCSCounts[1],1);
+}
+static bool t14NoCCSSerialize(void *,void *,OSSerialize *serializer) {
+ auto data=OSData::withBytes(t14NoCCSCounts,sizeof(t14NoCCSCounts));if (!data) return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
+static void t14InstallNoCCS(KernelPatcher &patcher) {
+ if (!checkKernelArgument("-wex-no-ccs")) return;
+ KernelPatcher::RouteRequest route("_cs_validate_page",t14CSValidatePage,orgT14CSValidatePage);
+ const bool ok=patcher.routeMultipleLong(KernelPatcher::KernelID,&route,1);
+ patcher.clearError();
+ IORegistryEntry::getRegistryRoot()->setProperty("T14NoCCSRouted",ok);
+ if (auto live=OSSerializer::forTarget(nullptr,t14NoCCSSerialize)) {IORegistryEntry::getRegistryRoot()->setProperty("T14NoCCSLive",live);live->release();}
+}
+
 void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+	t14InstallNoCCS(patcher);
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
