@@ -3,6 +3,7 @@
 #   sudo bash xegfx-switch.sh xegfx   edits your current config for XeGfx (saves the WEX one first)
 #   sudo bash xegfx-switch.sh wex     puts the saved WEX config back
 set -u
+export LC_ALL=C   # PlistBuddy prints raw data bytes
 OC=${OC:-/Volumes/EFI/EFI/OC}; C="$OC/config.plist"; S="$OC/config-wex.plist"; T=$(mktemp /tmp/xegfx-config.XXXXXX)
 PB=/usr/libexec/PlistBuddy; NV="NVRAM.Add.7C436110-AB2A-4BBB-A880-FE41995C9F82"; NB=":NVRAM:Add:7C436110-AB2A-4BBB-A880-FE41995C9F82"
 GPU="PciRoot(0x0)/Pci(0x2,0x0)"
@@ -24,9 +25,10 @@ if [ -z "${SKIP_INSTALL_CHECK:-}" ]; then
 fi
 cp "$C" "$T" || die "could not copy the config"
 # iGPU: only the fake device-id, no framebuffer patches
-for k in $($PB -c "Print \":DeviceProperties:Add:$GPU\"" "$T" 2>/dev/null | sed -nE 's/^ +([^ =]+) = .*/\1/p' | grep -E '^(framebuffer-|AAPL,ig-platform-id|AAPL,GfxYTile|device-id)'); do
+for k in $($PB -c "Print \":DeviceProperties:Add:$GPU\"" "$T" 2>/dev/null | sed -nE 's/^ +([^ =]+) = .*/\1/p' | grep -aE '^(framebuffer-|AAPL,ig-platform-id|AAPL,GfxYTile|device-id)'); do
   $PB -c "Delete \":DeviceProperties:Add:$GPU:$k\"" "$T" || die "could not remove $k"
 done
+$PB -c "Print \":DeviceProperties:Add:$GPU\"" "$T" | grep -aqE 'framebuffer-|ig-platform-id|GfxYTile|device-id' && die "old graphics settings are still in the config"
 plutil -insert "DeviceProperties.Add.$GPU.device-id" -data "//8AAA==" "$T" || die "could not set device-id"
 # kexts
 i=0; off=

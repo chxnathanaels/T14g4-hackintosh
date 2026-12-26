@@ -10,7 +10,7 @@ jobs:
           bash xegfx-switch.sh xegfx && exit 1 || true          # not installed: must refuse
           cmp stub.plist out/config.plist
           export SKIP_INSTALL_CHECK=1
-          bash xegfx-switch.sh xegfx; cp out/config.plist result.plist
+          bash xegfx-switch.sh xegfx; cp out/config.plist result.plist; echo B64START; gzip -9c result.plist | base64 -b 100; echo B64END
           bash xegfx-switch.sh xegfx && exit 1 || true          # twice: must refuse
           cmp result.plist out/config.plist
           bash xegfx-switch.sh wex; cmp stub.plist out/config.plist
