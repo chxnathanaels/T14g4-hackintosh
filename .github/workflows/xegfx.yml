@@ -1,16 +1,18 @@
-name: XeGfx 0.2.2-beta.1 for T14 Gen 4 (A7A1)
+name: XeGfxIntelFB 0.15.3 on XeGfx 0.3.0 for T14 Gen 4 (A7A1)
 on:
   push:
-    branches: [xegfx-a7a1-022]
+    branches: [xegfx-a7a1-030]
   workflow_dispatch:
 jobs:
   build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: macos-15-intel
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      V: 0.2.2-beta.1
+      V: 0.3.0
+      C: 9288004af8b5d0784eac0e768d0593296178a6c6
     steps:
       - uses: actions/checkout@v4
       - name: Source and release
@@ -18,7 +20,7 @@ jobs:
           set -euo pipefail
           sw_vers; xcrun clang --version | head -1
           git init -q xg; git -C xg remote add origin https://github.com/rodgod-rr/XeGfx-intel-drivers.git
-          git -C xg fetch -q --depth 1 origin 8e1199654c066591b98cd0ad8136d62ab754f164; git -C xg checkout -q FETCH_HEAD; git -C xg log -1 --format='%h %s'
+          git -C xg fetch -q --depth 1 origin $C; git -C xg checkout -q FETCH_HEAD; git -C xg log -1 --format='%h %s'
           mkdir rel; gh release download v$V -R rodgod-rr/XeGfx-intel-drivers -D rel -p "XeGfx-$V.zip*"
           cd rel; ls -l; shasum -a 256 -c XeGfx-$V.zip.sha256; unzip -q XeGfx-$V.zip; ls
           (cd XeGfx-$V && shasum -a 256 -c SHA256SUMS --quiet && echo "release package ok")
@@ -27,19 +29,20 @@ jobs:
           set -euo pipefail
           export SDKROOT=$(xcrun --sdk macosx --show-sdk-path); echo $SDKROOT
           OUTROOT=$PWD/base bash xg/build/build_xegfxintelfb.sh
-      - name: Patch and DMC header
+      - name: Patch, and the DMC headers made again from linux-firmware
         run: |
           set -euo pipefail
-          git -C xg apply --whitespace=nowarn "$GITHUB_WORKSPACE/t14-a7a1-0.2.2.patch"; git -C xg diff --stat
+          git -C xg apply --whitespace=nowarn "$GITHUB_WORKSPACE/t14-a7a1-0.3.0.patch"; git -C xg diff --stat
           curl -fsSL -o adlp_dmc.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/i915/adlp_dmc.bin
           shasum -a 256 adlp_dmc.bin
-          python3 xg/kexts/XeGfxIntelFB/dmc/gen_dmc.py adlp_dmc.bin adlp other > xg/kexts/XeGfxIntelFB/dmc/xifb_dmc_adlp.h
-          grep -n -v '^ *0x' xg/kexts/XeGfxIntelFB/dmc/xifb_dmc_adlp.h | cut -c1-300 | head -20
-          python3 - <<'PY'
-          import struct
-          d=open("adlp_dmc.bin","rb").read(); p=128; v=d[p+1]; n=struct.unpack_from("<I",d,p+12)[0]; print("package",v,"entries",n)
-          for i in range(n): print(struct.unpack_from("<BBccII",d,p+16+12*i))
-          PY
+          D=xg/kexts/XeGfxIntelFB/dmc
+          python3 $D/gen_dmc.py adlp_dmc.bin adlp other | cmp - $D/xifb_dmc_adlp.h && echo "main DMC header identical"
+          python3 $D/gen_dmc.py adlp_dmc.bin adlp_pa other '*' '*' 1 | cmp - $D/xifb_dmc_adlp_pa.h && echo "pipe A DMC header identical"
+      - name: Host tests
+        run: |
+          set -euo pipefail
+          cd xg
+          for t in d13 dc13; do xcrun clang++ -std=c++17 -Wall -fsanitize=address,undefined g15/teste_$t.cpp -o /tmp/$t; /tmp/$t; done
       - name: Patched build and checks
         run: |
           set -euo pipefail
@@ -52,18 +55,13 @@ jobs:
           echo "imports release/patched:"; diff /tmp/rel.u /tmp/new.u && echo same
           echo "symbols unpatched/patched:"; diff /tmp/base.s /tmp/new.s || true
           diff $R/Contents/Info.plist $N/Contents/Info.plist || true
-          strings $N/$S | grep -E "PW_D/C|Iris Xe"
+          strings $N/$S | grep -E "pipe A|Iris Xe"
       - name: Package
         run: |
           set -euo pipefail
-          P=rel/XeGfx-$V; cp -R $P orig; rm -rf $P/kexts/XeGfxIntelFB.kext; cp -R new/XeGfxIntelFB/XeGfxIntelFB.kext $P/kexts/
-          codesign -s - -f $P/kexts/XeGfxIntelFB.kext; codesign --verify --verbose $P/kexts/XeGfxIntelFB.kext
-          cat $P/VERSAO || true
-          grep -v ' [ *]*\./kexts/XeGfxIntelFB\.kext/' $P/SHA256SUMS > /tmp/sums
-          (cd $P && find ./kexts/XeGfxIntelFB.kext -type f | sort | xargs shasum -a 256) >> /tmp/sums; cp /tmp/sums $P/SHA256SUMS
-          (cd $P && shasum -a 256 -c SHA256SUMS --quiet && echo "package ok")
-          diff -rq orig $P || true
-          mkdir -p out; (cd rel && zip -qry ../out/XeGfx-$V-A7A1-T14.zip XeGfx-$V)
+          N=new/XeGfxIntelFB/XeGfxIntelFB.kext
+          codesign -s - -f $N; codesign --verify --verbose $N
+          mkdir -p out; (cd new/XeGfxIntelFB && zip -qry ../../out/XeGfxIntelFB-0.15.3.zip XeGfxIntelFB.kext)
           (cd out && shasum -a 256 *.zip | tee SHA256.txt); ls -l out
           git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
-          git add out; git commit -q -m "Built XeGfx 0.2.2-beta.1 for A7A1 [skip ci]"; git push -q
+          git add out; git commit -q -m "Built XeGfxIntelFB 0.15.3 for XeGfx 0.3.0 [skip ci]"; git push -q
