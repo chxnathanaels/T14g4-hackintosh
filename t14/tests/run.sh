@@ -41,6 +41,7 @@ B() { cat "$T14_ROOT/Library/XeGfx-G15/t14/bits" 2>/dev/null; }
 new; O=$(enter | t test 2>&1); echo "$O" | sed 's/^/     | /'
 ok "test, all fine: every setting" '[ "$(B)" = "249949 1" ] && [ "$(cat "$ST/debug.xefb_power")" = 249949 ] && [ "$(cat "$ST/debug.xegfx_pm")" = 1 ]'
 ok "  steps in order" '[ "$(grep "xefb_power=" "$ST/log" | cut -d= -f2 | tr "\n" " ")" = "0 69 4165 20573 249949 " ]'
+ok "  the log for the sleep test is there" '[ -s "$T14_ROOT/Library/XeGfx-G15/t14/live.txt" ] && grep -q "downs 1 ups 1" "$T14_ROOT/Library/XeGfx-G15/t14/live.txt"'
 ok "  watts of both kinds" 'echo "$O" | grep -q "processor 3.21 W, whole laptop 6.0 W, idle: C2: 9.50%"'
 /bin/sleep 8; ok "  the safety timers did not fire" '[ $(L REBOOT) = 0 ]'
 new; export NO_PSR=3; O=$(enter | t test 2>&1); ok "panel without self refresh: steps 2 and 3 left out, sleep settings kept" '[ "$(B)" = "229445 1" ] && echo "$O" | grep -q "skipped, it needs step 2" && echo "$O" | grep -q "err 3"'

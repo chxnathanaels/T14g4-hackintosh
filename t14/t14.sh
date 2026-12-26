@@ -112,6 +112,15 @@ measure() {                                       # one line: watts of the proce
 }
 hands() { echo "  Measuring: hands off for 15 seconds..."; }
 
+# Keeps the drivers' last words on disk during the sleep test, for 40 minutes: after a wake with a black screen and a
+# forced power-off this is all that is left. The report includes it.
+blackbox() {
+  ( trap '' HUP; for i in $(seq 1 240); do
+      { date; get debug.xefb_power; get debug.xefb_sleep_info; get debug.xefb_power_info; get debug.xegfx_pm_info; dmesg | tail -150; } >"$S/live.new" 2>&1
+      mv -f "$S/live.new" "$S/live.txt"; sync; sleep 10
+    done ) </dev/null >/dev/null 2>&1 &
+}
+
 # ---------------------------------------------------------------- the test
 yes20() { local x; printf '  %s\n  Press Enter within 20 seconds if all is fine (no answer = %s): ' "$1" "${2:-it goes back}"; if read -r -t 20 x; then return 0; else echo; return 1; fi; }
 starved() { get debug.xefb_power_info | sed -nE 's/.* arb [0-9a-f]+ status ([0-9a-f])[0-9a-f]+ .*/\1/p' | grep -q '[89a-f]'; }   # the picture ran out of data
@@ -182,11 +191,11 @@ test_() {
   [ -n "$gpu" ] || { put debug.xegfx_pm 0; echo "  This one stays off."; }
 
   [ -z "$panel" ] || { put debug.xefb_power $((OK | PANEL | REFCLK | DC9)) && OK=$((OK | PANEL | REFCLK | DC9)); }
-  echo "$OK ${gpu:-0}" >"$S/bits"; rm -rf "$T"; sync
+  echo "$OK ${gpu:-0}" >"$S/bits"; rm -rf "$T"; sync; blackbox
   echo; echo "RESULT: power settings $OK, GPU off in sleep: ${gpu:-0}. They are on now, until you restart."
   echo
   echo "Now the real sleep: unplug the charger, close the lid for at least 5 minutes, open it."
-  echo "If the screen stays black, hold the power button: the next start is normal, because nothing is kept yet."
+  echo "If the screen stays black: wait 30 seconds, then hold the power button. The next start is normal, nothing is kept yet."
   echo "Then run: sudo bash \"$A/t14.sh\" report"
   sleep 1
 }
@@ -258,6 +267,7 @@ report() {
     echo "== settings"; pmset -g; pmset -g assertions | sed -n 1,14p
     echo "== last sleeps"; pmset -g log | grep -E " (Sleep|Wake|DarkWake|Failure|WakeDetails|WakeTime) " | tail -60
     echo "== test"; cat "$S/test.txt" 2>/dev/null; echo "== at start"; tail -20 "$S/power.log" 2>/dev/null
+    echo "== log of the sleep test"; cat "$S/live.txt" 2>/dev/null
     echo "== driver log"; dmesg 2>/dev/null | grep -E "XeGfxIntelFB|xegfx: sleep|XeGfx: sleep|LatSOF: (sleep|DSP|wake)|S0ix" | tail -150
   } >"$f" 2>&1
   chown "$u" "$f" 2>/dev/null
