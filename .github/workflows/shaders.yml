@@ -1,0 +1,61 @@
+name: Blender shaders, as text
+on: {push: {branches: [blender-shaders]}}
+permissions: {contents: write}
+jobs:
+  sources:
+    strategy: {fail-fast: false, matrix: {os: [macos-26, macos-15]}}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: compiler
+        run: |
+          sw_vers; xcodebuild -version; xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain | tail -2; xcrun metal --version; }
+          system_profiler SPDisplaysDataType | head -30
+          clang -fobjc-arc -dynamiclib -O1 -arch arm64 bl/cap.m -framework Foundation -framework Metal -o $RUNNER_TEMP/cap.dylib
+      - name: Blender and Classroom
+        run: |
+          cd $RUNNER_TEMP; curl -fsSL -o b.dmg https://download.blender.org/release/Blender4.5/blender-4.5.18-macos-arm64.dmg
+          hdiutil attach -quiet -nobrowse -mountpoint $PWD/m b.dmg; cp -R m/Blender.app .; hdiutil detach -quiet m; codesign -f -s - --deep Blender.app 2>&1 | tail -1
+          curl -fsSL -o c.zip https://download.blender.org/demo/test/classroom.zip && unzip -q c.zip -d scene; find scene -name "*.blend"
+      - name: every built-in shader
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          cd $RUNNER_TEMP; mkdir -p cap; export CAP_SPOOF=1 CAP_DIR=$PWD/cap CAP_DRY=1
+          ( DYLD_INSERT_LIBRARIES=$PWD/cap.dylib Blender.app/Contents/MacOS/Blender --factory-startup --debug-gpu-compile-shaders --python-expr "import bpy; bpy.ops.wm.quit_blender()" > static.txt 2>&1 ) & p=$!
+          for i in $(seq 1 60); do sleep 10; kill -0 $p 2>/dev/null || break; done; pkill -9 Blender
+          grep -aE "^CAP|Shader Test|Compiling all" static.txt | head; tail -c 1500 static.txt; ls cap | wc -l
+      - name: Classroom in every view
+        timeout-minutes: 14
+        continue-on-error: true
+        run: |
+          cd $RUNNER_TEMP; export CAP_SPOOF=1 CAP_DIR=$PWD/cap
+          B=$(find scene -name "*.blend" | head -1)
+          ( DYLD_INSERT_LIBRARIES=$PWD/cap.dylib Blender.app/Contents/MacOS/Blender --factory-startup "$B" --python $GITHUB_WORKSPACE/bl/look.py > scene.txt 2>&1 ) & p=$!
+          for i in $(seq 1 75); do sleep 10; kill -0 $p 2>/dev/null || break; [ $i != 6 ] || screencapture -x shot.png; done; pkill -9 Blender
+          grep -aE "^CAP|LOOK" scene.txt; tail -c 2500 scene.txt; ls cap | wc -l; ls ~/Library/Logs/DiagnosticReports | head
+      - name: compile
+        run: |
+          cd $RUNNER_TEMP; bash $GITHUB_WORKSPACE/bl/build.sh cap air | tail -40; du -sh cap air
+          mkdir pack; tar -cJf pack/metal.tar.xz cap; tar -cJf pack/air.tar.xz air; cp scene.txt shot.png pack/ 2>/dev/null; tail -c 200000 static.txt > pack/static.txt; ls -la pack
+      - uses: actions/upload-artifact@v4
+        with: {name: "src-${{ matrix.os }}", path: "${{ runner.temp }}/pack"}
+  text:
+    needs: sources
+    if: always()
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: got}
+      - run: |
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; shasum -a 256 x.zip; unzip -q x.zip
+          L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); xattr -cr XeGfx-0.3.0; clang -O2 bl/airtext.c -o airtext 2>/dev/null; ls got
+          mkdir send
+          for d in got/src-*; do
+            n=$(basename $d); mkdir -p w-$n/ll; tar -xJf $d/air.tar.xz -C w-$n; ls w-$n/air/*.air | xargs -P 4 -n 40 ./airtext "$L" w-$n/ll | grep -v " 0 unreadable" | head
+            ls w-$n/ll | wc -l; tar -cJf send/$n-ll.tar.xz -C w-$n ll; cp $d/metal.tar.xz send/$n-metal.tar.xz; cp $d/static.txt send/$n-static.txt; cp $d/scene.txt send/$n-scene.txt; cp $d/shot.png send/$n-shot.png || true
+          done
+          ls -la send
+          git config user.name build; git config user.email build@users.noreply.github.com
+          git checkout -q --orphan blender-shaders-out; git rm -rq --cached .; git add -f send; git commit -q -m "Blender shader text [skip ci]"; git push -q -f origin blender-shaders-out
