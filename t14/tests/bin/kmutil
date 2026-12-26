@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "  190 0 0xffffff7f 0x1000 0x1000 org.watchthelight.XeGfxIntelFB (0.15.3) AAAA"

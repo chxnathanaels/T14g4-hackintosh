@@ -253,13 +253,9 @@
 			</dict>
 			<key>PciRoot(0x0)/Pci(0x2,0x0)</key>
 			<dict>
-				<key>framebuffer-patch-enable</key>
+				<key>device-id</key>
 				<data>
-				AQAAAA==
-				</data>
-				<key>framebuffer-stolenmem</key>
-				<data>
-				AADAAw==
+				//8AAA==
 				</data>
 			</dict>
 		</dict>
@@ -314,7 +310,7 @@
 				<key>Comment</key>
 				<string></string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>ExecutablePath</key>
 				<string>Contents/MacOS/CASyncFix</string>
 				<key>MaxKernel</key>
@@ -404,7 +400,7 @@
 				<key>Comment</key>
 				<string>AMFIAnchor 0.1.2</string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>ExecutablePath</key>
 				<string>Contents/MacOS/AMFIAnchor</string>
 				<key>MaxKernel</key>
@@ -422,7 +418,7 @@
 				<key>Comment</key>
 				<string>AMFIAnchor injector (WhateverXe-Graphics CA)</string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>ExecutablePath</key>
 				<string></string>
 				<key>MaxKernel</key>
@@ -440,7 +436,7 @@
 				<key>Comment</key>
 				<string>AMFIPass 1.4.1 (OCLP root patches with AMFI on); after AMFIAnchor + injector</string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>ExecutablePath</key>
 				<string>Contents/MacOS/AMFIPass</string>
 				<key>MaxKernel</key>
@@ -548,7 +544,7 @@
 				<key>Comment</key>
 				<string>WhateverXe 0.9.0 + T14 CSB history / -wex-hang-panic (opt-in)</string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>ExecutablePath</key>
 				<string>Contents/MacOS/WhateverXe</string>
 				<key>MaxKernel</key>
@@ -1034,7 +1030,7 @@
 				<key>Comment</key>
 				<string></string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
 				<key>ExecutablePath</key>
 				<string>Contents/MacOS/SharedCacheWire</string>
 				<key>MaxKernel</key>
@@ -1394,10 +1390,10 @@
 				AAAAAAAAAAAAAAAAAAA=
 				</data>
 				<key>boot-args</key>
-				<string>keepsyms=1 -amfipassbeta alcid=11 -alcbeta -v -allow3d -disablegfxfirmware -igfxdvmt wexpaneltype=0 acpi=0xC ctrsmt=off hcpower=4,2 vismooth=4 -s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixacnortc -s0ixdbg -s0ixlans0ix -s0ixpcidump -s0ixlanulp -s0ixwifipm -s0ixrefclk -s0ixecfilter s0ixecignore=3C -wex-hang-panic -wex-no-ccs</string>
+				<string>keepsyms=1 alcid=11 -alcbeta -v acpi=0xC ctrsmt=off hcpower=4,2 vismooth=4 -s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixacnortc -s0ixdbg -s0ixlans0ix -s0ixpcidump -s0ixlanulp -s0ixwifipm -s0ixecfilter s0ixecignore=3C -xegfxteste xegfxboot=1 amfi_get_out_of_my_way=0x1 amfi=0x80 ipc_control_port_options=0</string>
 				<key>csr-active-config</key>
 				<data>
-				EwoAAA==
+				QwoAAA==
 				</data>
 				<key>prev-lang:kbd</key>
 				<data>

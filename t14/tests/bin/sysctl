@@ -1,0 +1,28 @@
+#!/bin/bash
+# a pretend sysctl with the driver's rules. State in $ST; NO_PSR, NO_QGV, NO_PM, STARVE=<bits>, PANEL_ERR change its answers
+f() { echo "$ST/${1//\//_}"; }
+r() { cat "$(f "$1")" 2>/dev/null; }
+info() {
+  local p; p=$(r debug.xefb_power); local s=00000000; [ -n "${STARVE:-}" ] && [ $((p & STARVE)) -ne 0 ] && s=80000000
+  printf 'set %x top 5 of 6 cursor 64 blocks sagv 22 us latency 3 54 80 104 155 189 | plane 80004011 80014054 80018064 8001c074 80028124 80030154 8000c031 00004007 | cursor 8000c008 80010011 80014014 80018017 80028025 80030028 80018010 00000000 | buf 07bf0000 07ff07c0 arb 00000000 status %s | clkreq 00000002 (firmware 00000002) dcpr 00808000 0f000000 (firmware 00000000) vblank mask fffffffe | dmc ssp 00086fc0 htp 01240108 prog0 0c0a4040 dc_state_en 00000002 load 0 dc5 12 dc6 11 pipe A 00096fc0/00000000 on 1 aux 00000003 ddi 00000003 left 0 | qgv global 00001302 dclk 126 192 252 0 psf 00000000 request 000 reply 00000000 tries 0 | psr ctl 81f00a26 status 40000000 perf 12 dbg 1e000000 sink v%s caps 00 tps3 0 sync 0 err %s | panel on capable 1 count 1 err %s down 412 ms up 1204 ms aux 200 ms fixed 3 cr 1 eq 1 lanes 77 00 align 81 adjust 00 00 rev 14 refclk 0 (00000000, now 00000901) dc9 0 err 0 (wells 00000000 dc 00000000 cdclk 00000000 dbuf 00000000) | wells driver 00000c03 (firmware 0000fc0f) bios 00000401 fuse 0c200000 dbuf c040c000 c040c000\n' "$p" "$s" "${NO_PSR:+0}${NO_PSR:-1}" "${NO_PSR:-0}" "${PANEL_ERR:-0}"
+}
+if [ "$1" = -n ]; then
+  case "$2" in
+    debug.xefb_power_info) info;;
+    debug.xefb_sleep_info) printf 'sleep allowed (-xefbsleep) | state 2 downs 1 ups 1 | last down to 0, up from 0, slept 312345 ms\ndown wait 3000 ms max\n';;
+    debug.xegfx_pm_info) echo "up | downs 1 ups 1 refused 0 lost 0 wedged 0 last 0 | down 7 ms up 4 ms answered 0 ms | ggtt ranges 40 pages 9000 written back 0 | users 0 in exec 0";;
+    *) r "$2";;
+  esac; exit 0
+fi
+case "$1" in
+  *=*) k=${1%%=*}; v=${1#*=}; echo "$k=$v" >>"$ST/log"
+    case "$k" in
+      debug.xefb_power) if [ -n "${NO_QGV:-}" ] && [ $((v & 64)) -ne 0 ]; then echo "sysctl: $k: Operation not supported" >&2; exit 1; fi
+        if [ -n "${NO_PSR:-}" ] && [ $((v & 4096)) -ne 0 ]; then echo $((v & ~20480)) >"$(f $k)"; echo "sysctl: $k: Invalid argument" >&2; exit 1; fi
+        echo "$v" >"$(f $k)";;
+      debug.xegfx_pm) [ -z "${NO_PM:-}" ] || exit 1; echo "$v" >"$(f $k)";;
+      debug.xefb_panel_test|debug.xegfx_pm_test) ;;
+      *) echo "$v" >"$(f $k)";;
+    esac;;
+  *) for k; do echo "$k: $(r $k)"; done;;
+esac

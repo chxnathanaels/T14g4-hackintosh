@@ -1,0 +1,2 @@
+#!/bin/bash
+[ "$1" = -productVersion ] && echo 26.7.4 || echo 25G429

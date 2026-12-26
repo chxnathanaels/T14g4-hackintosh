@@ -1,0 +1,3 @@
+#!/bin/bash
+[ "$2" = log ] && printf '2026-12-26 17:00:00 +0700 Sleep               \tEntering Sleep state due to Clamshell Sleep\n2026-12-26 17:05:12 +0700 Wake                \tWake from Deep Idle [CDNVA] : due to LID/UserActivity Assertion Using BATT\n'
+echo "pmset $*" >>"$ST/log"

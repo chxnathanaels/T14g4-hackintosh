@@ -1,0 +1,5 @@
+#!/bin/bash
+case "$*" in
+ *AppleSmartBattery*) printf '    {\n      "InstantAmperage" = 18446744073709551236\n      "Voltage" = 15800\n    }\n';;
+ *S0ixStandby*) printf '      "Last halt C-state percent" = {"CC7 (boot core)"=99,"PC8"=0,"PC10"=98,"PC2"=0}\n      "Last LPM substates" = "S0i2.0 301.120s, S0i3.0 0.000s (LPM_EN 0x1)"\n      "Last SLP_S0 blockers at halt" = ("HDA_PGD0","CNVI")\n';;
+esac
