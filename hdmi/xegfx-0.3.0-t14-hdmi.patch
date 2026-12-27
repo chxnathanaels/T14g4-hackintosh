@@ -1515,7 +1515,7 @@ index 0000000..1307763
 +0x4010004,0xfffffffe,0x5f084,
 +};
 diff --git a/kexts/XeGfxIntelFB/intelfb.cpp b/kexts/XeGfxIntelFB/intelfb.cpp
-index 479a944..04375e5 100644
+index 479a944..9679ee0 100644
 --- a/kexts/XeGfxIntelFB/intelfb.cpp
 +++ b/kexts/XeGfxIntelFB/intelfb.cpp
 @@ -32,6 +32,7 @@ static const char *xifbModelName(uint16_t dev)
@@ -1567,12 +1567,13 @@ index 479a944..04375e5 100644
      return nullptr;
  }
  #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
-@@ -523,8 +535,12 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
+@@ -523,8 +535,13 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
  };
  #define XIFB_SLEEP_N (sizeof kXifbSleepRegs / sizeof kXifbSleepRegs[0])
  
 +class XeGfxIntelFramebuffer; class XeGfxIntelHDMIFramebuffer;
-+void xifbHdmiCreate(XeGfxIntelFramebuffer *main, IOService *pci);   // the HDMI port as a second screen: xifb_hdmi_fb.h
++void xifbHdmiCreate(XeGfxIntelFramebuffer *main);   // the HDMI port as a second screen, on request: xifb_hdmi_fb.h
++int xifbHdmiState();
 +void xifbHdmiCoreDown();
  class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      OSDeclareDefaultStructors(XeGfxIntelFramebuffer)
@@ -1580,7 +1581,7 @@ index 479a944..04375e5 100644
      uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0, fMmW = 0, fMmH = 0;
      IOMemoryMap *fMmio = nullptr; volatile uint32_t *fR = nullptr;
      IOBufferMemoryDescriptor *fCurMem = nullptr; IOMemoryMap *fCurMap = nullptr; uint32_t *fCurKva = nullptr;
-@@ -704,6 +720,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -704,6 +721,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      // --- screen power (see XIFB_PW_WM) ---
      uint32_t fCurBlocks = 32, fLat[XIFB_WM_LEVELS] = {}, fSagvUs = 0, fWmP[XIFB_WM_LEVELS] = {}, fWmC[XIFB_WM_LEVELS] = {}, fWmFw[XIFB_WM_LEVELS] = {};
      unsigned fWmLevels = 0, fWmTop = 0;          // levels this display has; the highest usable one, 0 for none
@@ -1588,7 +1589,7 @@ index 479a944..04375e5 100644
      uint32_t fPower = 0, fFwClkreq = 0, fFwDcpr2 = 0;
      IOLock *fPowerLock = nullptr;
      static XeGfxIntelFramebuffer *gFb;
-@@ -732,7 +749,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -732,7 +750,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
              !(fWmFw[0] & (1u << 31))) return;
          const uint32_t khz = fT[NVK5_T_PCLK] / 1000, ht = fT[NVK5_T_HTOT];
          uint32_t cur = 32;
@@ -1598,7 +1599,7 @@ index 479a944..04375e5 100644
              const XifbWm p = xifbWmLevel(w, ht, khz, fLat[i], max), c = xifbWmLevel(XIFB_CUR_DIM, ht, khz, fLat[i], max);
              const uint32_t share = c.need > cur ? c.need : cur;
              if (!p.need || !c.need || p.need + share > size) break;
-@@ -746,9 +765,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -746,9 +766,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
          if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
          if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
@@ -1612,7 +1613,7 @@ index 479a944..04375e5 100644
          if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
          if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
          if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
-@@ -758,6 +779,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -758,6 +780,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
          // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
          if ((v & XIFB_PW_DC) && (!(v & XIFB_PW_PSR) || !(v & XIFB_PW_DMC) || !(v & XIFB_PW_WELLS))) return kIOReturnBadArgument;
@@ -1620,7 +1621,7 @@ index 479a944..04375e5 100644
          IOLockLock(fPowerLock);
          IOReturn res = kIOReturnSuccess;
          // DC states off before anything else changes (i915 holds the DC_off well around display programming)
-@@ -776,7 +798,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -776,7 +799,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          }
          if ((v ^ fPower) & XIFB_PW_DMC) {
              if (v & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) { IOLockUnlock(fPowerLock); return kIOReturnError; } }
@@ -1629,7 +1630,7 @@ index 479a944..04375e5 100644
          }
          // only the bits concerned, and back to what the firmware had in them
          if ((v ^ fPower) & XIFB_PW_MEMUP) wr(XIFB_CLKREQ, (rd(XIFB_CLKREQ) & ~2u) | (v & XIFB_PW_MEMUP ? 0 : fFwClkreq & 2u));
-@@ -806,6 +828,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -806,6 +829,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          if (!xifbDpcd(0x2009, &l, false)) l = 0;                   // DP_SYNCHRONIZATION_LATENCY_IN_SINK
          fPsrVer = v; fPsrCaps = c; fPsrTps3 = d & 0x40; fPsrSync = l & 0xf;
          if (!v) { fPsrErr = 3; return false; }
@@ -1641,7 +1642,7 @@ index 479a944..04375e5 100644
          return true;
      }
      bool psrEnable() {
-@@ -818,6 +845,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -818,6 +846,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          b |= 0x01; if (!xifbDpcd(0x170, &b, true)) { fPsrErr = 4; return false; }
          // exits on memory-up, hotplug, LPSP and the sleep timer masked, as i915 does below display 20
          fPsrDbgFw = rd(XIFB_PSR_DBG); wr(XIFB_PSR_DBG, (1u << 28) | (1u << 27) | (1u << 26) | (1u << 25));
@@ -1649,7 +1650,7 @@ index 479a944..04375e5 100644
          uint32_t idle = 6; if (fPsrSync + 1u > idle) idle = fPsrSync + 1u; if (idle > 15) idle = 15;
          // enable, max sleep 0x1f, CRC, TP1 and TP2/TP3 2500 us (i915's safest times), TP3 when the sink has it
          fPsrCtlSet = (1u << 31) | (0x1fu << 20) | (1u << 10) | (2u << 8) | (2u << 4) | idle | (fPsrTps3 ? 1u << 11 : 0);
-@@ -856,6 +884,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -856,6 +885,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          for (int i = 0; i < 2000 && (rd(XIFB_PSR_STATUS) >> 29); i++) IOSleep(1);   // back to idle (i915 waits 2 s)
          uint8_t z = 0; xifbDpcd(0x170, &z, true);
          if (fPsrDbgFw || fPsrCtlSet) wr(XIFB_PSR_DBG, fPsrDbgFw);
@@ -1657,7 +1658,7 @@ index 479a944..04375e5 100644
      }
      // ---- DC5/DC6 (i915 gen9_set_dc_state / gen9_write_dc_state: the DMC may hold the old value, so rewrite until it sticks) ----
      bool dcSet(uint32_t st) {
-@@ -915,6 +944,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -915,6 +945,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
          if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
      }
@@ -1667,7 +1668,7 @@ index 479a944..04375e5 100644
      // with fPowerLock held
      bool panelDown() {
          if (fPanelOff) return true;
-@@ -950,10 +982,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -950,10 +983,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          wr(0x164280, rd(0x164280) | (1u << 10));
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 31)); waitReg(pllEn(s.dpll), 1u << 30, 0, 5);
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 27)); waitReg(pllEn(s.dpll), 1u << 26, 0, 5);
@@ -1680,7 +1681,7 @@ index 479a944..04375e5 100644
          XIFBLOG("panel: off in %u ms (pp %08x ddi %08x func %08x pll%u %08x, dpcd bw %02x lanes %02x rate %02x set %02x %02x %02x %02x)",
                  fPanelDownMs, s.pp, s.ddi, s.func, s.dpll, s.pll, fPnlDpcd[0], fPnlDpcd[1], fPnlDpcd[4], fPnlDpcd[5], fPnlDpcd[6],
                  fPnlDpcd[7], fPnlDpcd[8]);
-@@ -1009,6 +1042,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1009,6 +1043,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // AUX A and DDI A IO power wells requested by the driver (the WEX lesson: without AUX A power the sink is mute)
          wr(0x45444, rd(0x45444) | 2u); wr(0x45454, rd(0x45454) | 2u);
          waitReg(0x45444, 1u, 1u, 10); waitReg(0x45454, 1u, 1u, 10);
@@ -1688,7 +1689,7 @@ index 479a944..04375e5 100644
          // PLL: power, settings, enable, lock (icl_pll_enable)
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 27));
          if (!waitReg(pllEn(s.dpll), 1u << 26, 1u << 26, 5)) fPanelErr = 2;
-@@ -1090,6 +1124,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1090,6 +1125,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void dc13Up() {
          Dc13Io io = { this };
          xifbDc13Up(io, fDc13); fDc9Err = fDc13.err; fDc9On = false; fDc13Pipe = true;
@@ -1696,7 +1697,7 @@ index 479a944..04375e5 100644
          XIFBLOG("power: display core back from DC9 (display 13), wells %08x fuses %08x cdclk %08x/%08x dbuf %08x %08x %08x %08x, %u settings lost, err %x",
                  rd(0x45404), rd(XIFB_FUSE_STATUS), rd(0x46070), rd(0x46000), rd(0x45008), rd(0x44fe8), rd(0x44300), rd(0x44304), fDc13.lost, fDc9Err);
      }
-@@ -1141,6 +1176,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1141,6 +1177,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void refclkSet(bool on) {
          if (!fPowerLock) return;
          IOLockLock(fPowerLock);
@@ -1704,7 +1705,7 @@ index 479a944..04375e5 100644
          if (on && !fRefclkSet && (fPower & XIFB_PW_DC9)) dc9Down();
          if (on && !fRefclkSet) {
              fRefclkSaved = rd(XIFB_SCHICKEN1);
-@@ -1334,6 +1370,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1334,6 +1371,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void wmWrite(uint32_t v) {
          unsigned top = v & XIFB_PW_WM ? fWmTop : 0;
          if (((v >> 8) & 15) && ((v >> 8) & 15) < top) top = (v >> 8) & 15;
@@ -1712,7 +1713,7 @@ index 479a944..04375e5 100644
          IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
          for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_CUR_WM0 + 4 * i, i <= top ? fWmC[i] : 0);
          if (fCurDdb) wr(XIFB_CUR_BASE, rd(XIFB_CUR_BASE));
-@@ -1341,8 +1378,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1341,8 +1379,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
          IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
      }
@@ -1723,7 +1724,7 @@ index 479a944..04375e5 100644
      int fDmcResult = -1;
      uint32_t fFwWells = 0;
      // --- black screen for a test (XIFB_PW_BLANK) ---
-@@ -1429,8 +1466,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1429,8 +1467,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                  rd(XIFB_CUR_BUF), rd(XIFB_DBUF_S0), rd(XIFB_DBUF_S1));
          return true;
      }
@@ -1741,7 +1742,7 @@ index 479a944..04375e5 100644
          static const uint32_t trans[] = { 0x71008, 0x72008, 0x73008 };
          for (uint32_t t : trans) if (rd(t) & 0x80000000u) return false;
          for (int i = 4; i >= 1; i--) {
-@@ -1445,6 +1491,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1445,6 +1492,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      }
      // hsw_power_well_enable(): first to last, each after the previous gate's fuses, up to 20 ms for the well
      void wellsRestore() {
@@ -1754,7 +1755,7 @@ index 479a944..04375e5 100644
          for (int i = 1; i <= 4; i++) {
              const uint32_t req = 2u << (2 * i);
              if (!(fFwWells & req) || (rd(XIFB_PWR_DRIVER) & req)) continue;
-@@ -1456,11 +1508,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1456,11 +1509,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          XIFBLOG("power: wells back as the firmware left them, driver %08x", rd(XIFB_PWR_DRIVER));
      }
      void dmcHandlersOff() {
@@ -1774,7 +1775,7 @@ index 479a944..04375e5 100644
          if (rd(0x45504) & 3) return 1;                                  // DC_STATE_EN: DC5/DC6 on
          dmcHandlersOff();
          for (uint32_t i = 0; i < f->words; i++) wr(f->start + 4 * i, f->prog[i]);
-@@ -1484,7 +1544,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1484,7 +1545,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // display microcontroller: SSP/HTP are 0 when no firmware was loaded; DC_STATE_EN; DC5/DC6 entry counts (display 12)
          o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
                        rd(0x45504), fDmcResult);
@@ -1784,7 +1785,15 @@ index 479a944..04375e5 100644
          o += snprintf(b + o, n - o, " | qgv global %08x dclk %u %u %u %u psf %08x request %03x reply %08x tries %d", fQgvGlobal, fQgvDclk[0],
                        fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
          o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
-@@ -1681,7 +1742,7 @@ public:
+@@ -1504,6 +1566,7 @@ public:
+     static int panelTestCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+     static int gMuxBackS;
+     static int muxCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
++    static int hdmiCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+     static int muxInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+     static int muxBackCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+ private:
+@@ -1681,7 +1744,7 @@ public:
          // nothing here touches the registers from now on: XeGfx may have asked for the PCI function in D3 (xegfxpm=2)
          if (ord == 0 && fDc9On && !fDc9Err && xgD3Down(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN, XG_D3_GPU))
              XIFBLOG("power: the GPU and the display are down, PCI function to D3");
@@ -1793,7 +1802,7 @@ index 479a944..04375e5 100644
              IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
          }
          if (fMuxLock) IOLockUnlock(fMuxLock);
-@@ -1967,7 +2028,7 @@ private:
+@@ -1967,7 +2030,7 @@ private:
          }
          // a higher clock at the old voltage is not kept
          if (fCdErr == 4 && khz > was) { if (cdPll(wasRatio)) { wr(0x46000, wasCtl); fCdKhz = was; } }
@@ -1802,17 +1811,6 @@ index 479a944..04375e5 100644
          if (!alreadyOff) panelUp();
          IOLockUnlock(fPowerLock);
          note("XeFBClock", "%u -> %u kHz, now %u, error %d (pll %08x ctl %08x)", was, khz, fCdKhz, fCdErr, rd(0x46070), rd(0x46000));
-@@ -2533,7 +2594,9 @@ public:
-         powerNote();
-         powerStart();
-         if (!fVblLock) fVblLock = IOLockAlloc();
--        return IONDRVFramebuffer::start(provider);
-+        if (!IONDRVFramebuffer::start(provider)) return false;
-+        xifbHdmiCreate(this, provider);
-+        return true;
-     }
-     bool hasDDCConnect(IOIndex ci) override { return fMux.offline ? false : fEdidLen ? true : IONDRVFramebuffer::hasDDCConnect(ci); }
-     IOReturn getDDCBlock(IOIndex ci, UInt32 block, IOSelect type, IOOptionBits opt, UInt8 *data, IOByteCount *len) override {
 @@ -2664,6 +2727,7 @@ public:
  };
  
@@ -1830,6 +1828,34 @@ index 479a944..04375e5 100644
      b[0] = 0; if (gFb) gFb->powerInfo(b, n);
      const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
  }
+@@ -2775,6 +2839,19 @@ int XeGfxIntelFramebuffer::sleepInfoCtl(struct sysctl_oid *oidp, void *arg1, int
+ }
+ SYSCTL_PROC(_debug, OID_AUTO, xefb_sleep_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
+             XeGfxIntelFramebuffer::sleepInfoCtl, "A", "sleep diagnostic (-xefbsleep): display registers on the way down and up");
++int XeGfxIntelFramebuffer::hdmiCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
++{
++    int v = xifbHdmiState(), e = sysctl_handle_int(oidp, &v, 0, req);
++    if (e || !req->newptr) return e;
++    if (v != 1) return EINVAL;                                       // off again with a restart
++    static volatile SInt32 busy;
++    if (!OSCompareAndSwap(0, 1, &busy)) return EBUSY;
++    xifbHdmiCreate(gFb);
++    busy = 0;
++    return xifbHdmiState() ? 0 : ENXIO;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xefb_hdmi, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::hdmiCtl, "I",
++            "1: make the HDMI port a second screen until the next restart. Reads 0 not made, 1 made, 2 opened by WindowServer, 3 a display is connected, 4 its picture is on");
+ // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
+ void XeGfxIntelFramebuffer::powerStart()
+ {
+@@ -2791,6 +2868,7 @@ void XeGfxIntelFramebuffer::powerStart()
+     if (PE_parse_boot_argn("xeintelfbpipemisc", &misc, sizeof misc) && misc == 1 && miscCapable())
+         if (IOLock *l = flipLock()) { IOLockLock(l); gPipeMisc = 1; miscWrite(); IOLockUnlock(l); }
+     sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
++    if (isDisplay13()) sysctl_register_oid(&sysctl__debug_xefb_hdmi);
+     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
+     uint32_t v = 0;
+     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
 diff --git a/kexts/XeGfxIntelFB/xifb_d13.h b/kexts/XeGfxIntelFB/xifb_d13.h
 new file mode 100644
 index 0000000..a043476
@@ -2376,26 +2402,22 @@ index 0000000..9369199
 +#endif
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi_fb.h b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 new file mode 100644
-index 0000000..fa3b161
+index 0000000..6bd7d7e
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,471 @@
 +// The HDMI port as a second screen: an IOFramebuffer of its own on pipe B (the register work is in xifb_hdmi.h). Included
 +// by intelfb.cpp after XeGfxIntelFramebuffer, whose registers, power lock and memory latencies it uses.
 +//
-+// It is published at start with nothing connected, as Apple's drivers do with an empty port, so that XeGfxAGDC and
-+// XeGfxAccel know it before WindowServer starts. A thread call looks at the plug once a second (the GPU's interrupt belongs
-+// to XeGfx) and tells IOGraphics when a display came or went. Frames arrive as on the built-in panel: XeGfxAccel maps
-+// WindowServer's surface in the GGTT and asks for a flip, or copies into the memory below.
-+//
-+// Only where NVRAM has "xegfx-hdmi" set to 1. "xegfx-hdmi-try" is there while a start or the first picture of a boot is
-+// not two minutes old; a start that finds it leaves the port alone for that boot, so a port that hangs the Mac does so once.
++// Nothing here runs at start: the screen is made when debug.xefb_hdmi is set to 1, and lasts until the next restart. A crash in
++// it therefore never costs more than one restart. WindowServer opens framebuffers when it starts, so it may take a logout
++// until it uses this one. A thread call looks at the plug once a second (the GPU's interrupt belongs to XeGfx) and tells
++// IOGraphics when a display came or went. Frames arrive as on the built-in panel: XeGfxAccel maps WindowServer's surface in the
++// GGTT and asks for a flip, or copies into the memory below.
 +#pragma once
 +#include "xifb_hdmi.h"
 +#include "../XeGfxAccel/nvrm_vram_abi.h"
 +#include <IOKit/graphics/IOGraphicsInterfaceTypes.h>
-+#define XIFB_HDMI_VAR  "xegfx-hdmi"
-+#define XIFB_HDMI_TRY  "xegfx-hdmi-try"
 +#define XIFB_HDMI_MEM  (3840u * 2160u * 4u)
 +#define XIFB_HDMI_MODES 32u
 +
@@ -2424,24 +2446,12 @@ index 0000000..fa3b161
 +    uint32_t fArmed = 0; bool fFlipped = false;
 +    struct Irq { IOFBInterruptProc proc; OSObject *target; void *ref; volatile bool on; } fVbl = {}, fConn = {};
 +    thread_call_t fPoll = nullptr, fVblCall = nullptr, fDownCall = nullptr;
-+    uint32_t fSeen = 0, fTold = 0, fTries = 0, fOnFails = 0, fTryAge = 0; bool fTryMark = false;
++    uint32_t fSeen = 0, fTold = 0, fTries = 0, fOnFails = 0; bool fPmUp = false;
 +
 +    void note(const char *key, const char *fmt, ...) __attribute__((format(printf, 3, 4))) {
 +        char b[256]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
 +        setProperty(key, b); XIFBLOG("hdmi: %s", b);
 +    }
-+    static uint32_t var(const char *name) {
-+        IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return 0;
-+        const uint32_t n = xifbGuardStarts(o, name); o->release(); return n;
-+    }
-+    static void setVar(const char *name, bool on) {
-+        IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
-+        const uint8_t v = on;
-+        if (OSData *d = OSData::withBytes(&v, 1)) { o->setProperty(name, d); d->release(); }
-+        o->release();
-+    }
-+    void mark(bool on) { if (on != fTryMark) { fTryMark = on; setVar(XIFB_HDMI_TRY, on); } fTryAge = 0; }
-+
 +    // the display core is up, so pipe B's registers answer
 +    bool coreUp() const { return fMain->fR && !fMain->fRefclkSet && !fMain->fDc9On; }
 +    uint32_t pitchOf(const XifbHdmiMode &m) const { return (m.ha * 4u + 63u) & ~63u; }
@@ -2558,7 +2568,6 @@ index 0000000..fa3b161
 +    }
 +    void tell() { if (IOFBInterruptProc p = __atomic_load_n(&fConn.proc, __ATOMIC_ACQUIRE)) { fTold++; p(fConn.target, fConn.ref); } }
 +    void look() {
-+        if (fTryMark && ++fTryAge > 120) mark(false);
 +        if (!coreUp() || !fConn.proc) { fSeen = 0; return; }
 +        Io io = { fMain };
 +        xifbHdmiHpdOn(io);
@@ -2574,7 +2583,6 @@ index 0000000..fa3b161
 +            if (!mapAll()) return;
 +            if (!readSink()) { if (++fTries == 10) note("XeHDMI", "a cable is plugged in, but the display does not say what it is"); return; }
 +            fTries = 0; fSeen = 0; fOnFails = 0;
-+            mark(true);
 +            publishTiming(); fPresent = true;
 +            output(true); tell();
 +        } else {
@@ -2654,11 +2662,11 @@ index 0000000..fa3b161
 +
 +public:
 +    static XeGfxIntelHDMIFramebuffer *gHdmi;
-+    // from the panel's start(), once it is published
-+    static void create(XeGfxIntelFramebuffer *main, IOService *pci) {
-+        if (gHdmi || !main->fR || !main->fPowerLock || !main->isDisplay13()) return;
-+        if (var(XIFB_HDMI_VAR) != 1) return;
-+        if (var(XIFB_HDMI_TRY)) { XIFBLOG("hdmi: the last start or plug-in was not two minutes old when the Mac went down: the port stays off this time"); setVar(XIFB_HDMI_TRY, false); return; }
++    // debug.xefb_hdmi: 0 not made, 1 made, 2 opened by WindowServer, 3 a display is connected, 4 its picture is on
++    static int state() { XeGfxIntelHDMIFramebuffer *h = gHdmi; return !h ? 0 : h->fPresent ? (h->fOn ? 4 : 3) : h->fConn.proc ? 2 : 1; }
++    static void create(XeGfxIntelFramebuffer *main) {
++        IOService *pci = main ? main->getProvider() : nullptr;
++        if (gHdmi || !pci || !main->fR || !main->fPowerLock || !main->isDisplay13()) return;
 +        XeGfxIntelHDMINub *nub = OSTypeAlloc(XeGfxIntelHDMINub); XeGfxIntelHDMIFramebuffer *fb = OSTypeAlloc(XeGfxIntelHDMIFramebuffer);
 +        bool ok = nub && fb && nub->init() && fb->init();
 +        if (ok) { nub->setName("XeGfxHDMI"); ok = nub->attach(pci); if (ok && !nub->start(pci)) { nub->detach(pci); ok = false; } }
@@ -2672,7 +2680,9 @@ index 0000000..fa3b161
 +
 +    bool start(IOService *provider) override {
 +        fPlane = IOLockAlloc(); fCurLock = IOSimpleLockAlloc();
-+        fMem = pages(XIFB_HDMI_MEM); fCur = pages(2 * XIFB_CUR_SLOT);
++        static const uint32_t sizes[] = { XIFB_HDMI_MEM, 2560u * 1600u * 4u, 1920u * 1200u * 4u };   // one piece, long after start: what there is
++        for (uint32_t b : sizes) if ((fMem = pages(b))) break;
++        fCur = pages(2 * XIFB_CUR_SLOT);
 +        if (!fPlane || !fCurLock || !fMem) { XIFBLOG("hdmi: no memory for a second screen"); return false; }
 +        IOByteCount len = 0; const addr64_t pa = fMem->getPhysicalSegment(0, &len, kIOMemoryMapperNone);
 +        if (!pa || len < fMem->getLength()) { XIFBLOG("hdmi: the memory is not in one piece"); return false; }
@@ -2687,21 +2697,27 @@ index 0000000..fa3b161
 +        fPoll = thread_call_allocate(&XeGfxIntelHDMIFramebuffer::poll, this); fVblCall = thread_call_allocate(&XeGfxIntelHDMIFramebuffer::vblFire, this);
 +        fDownCall = thread_call_allocate(&XeGfxIntelHDMIFramebuffer::downWait, this);
 +        if (!fPoll || !fVblCall || !fDownCall) return false;
-+        mark(true);
++        // With an ID of its own IOFramebuffer makes the controller here, not only in open(): its work loop and power calls need one
++        setProperty("IOFBDependentID", 0x5865486400000001ull, 64); setProperty("IOFBDependentIndex", 0ull, 32);
 +        gHdmi = this;
 +        if (!IOFramebuffer::start(provider)) { gHdmi = nullptr; return false; }
-+        static IOPMPowerState st[3] = { { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, 0, 0, IOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, IOPMDeviceUsable, IOPMPowerOn, IOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 } };
-+        registerPowerDriver(this, st, 3);
-+        temporaryPowerClampOn();
-+        changePowerStateTo(1);
 +        retain();                                                               // stays for the boot: thread calls use it
-+        note("XeHDMI", "ready, nothing connected");
++        note("XeHDMI", "ready, %u MB, nothing connected", (unsigned)(fMem->getLength() >> 20));
 +        uint64_t dl; clock_interval_to_deadline(5, kSecondScale, &dl); thread_call_enter_delayed(fPoll, dl);
 +        return true;
 +    }
 +    // --- IOFramebuffer
 +    bool isConsoleDevice() override { return false; }
-+    IOReturn enableController() override { return kIOReturnSuccess; }
++    // from open(), as IONDRVFramebuffer::initForPM: registered any earlier, IOFramebuffer::setPowerState finds no controller
++    IOReturn enableController() override {
++        if (fPmUp) return kIOReturnSuccess;
++        fPmUp = true;
++        static IOPMPowerState st[3] = { { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, 0, 0, IOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, IOPMDeviceUsable, IOPMPowerOn, IOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 } };
++        registerPowerDriver(this, st, 3);
++        temporaryPowerClampOn();
++        changePowerStateTo(1);
++        return kIOReturnSuccess;
++    }
 +    const char *getPixelFormats() override { return IO32BitDirectPixels "\0"; }
 +    UInt64 getPixelFormatsForDisplayMode(IODisplayModeID, IOIndex) override { return 0; }
 +    IODeviceMemory *getApertureRange(IOPixelAperture ap) override { if (ap != kIOFBSystemAperture) return nullptr; fDev->retain(); return fDev; }
@@ -2858,5 +2874,6 @@ index 0000000..fa3b161
 +};
 +OSDefineMetaClassAndStructors(XeGfxIntelHDMIFramebuffer, IOFramebuffer)
 +XeGfxIntelHDMIFramebuffer *XeGfxIntelHDMIFramebuffer::gHdmi;
-+void xifbHdmiCreate(XeGfxIntelFramebuffer *main, IOService *pci) { XeGfxIntelHDMIFramebuffer::create(main, pci); }
++void xifbHdmiCreate(XeGfxIntelFramebuffer *main) { XeGfxIntelHDMIFramebuffer::create(main); }
++int xifbHdmiState() { return XeGfxIntelHDMIFramebuffer::state(); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }

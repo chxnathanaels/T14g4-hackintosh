@@ -2,6 +2,7 @@
 # HDMI for XeGfx 0.3.0 on the ThinkPad T14 Gen 4: three of its kexts and the kernel collection they are in.
 #   hdmi.sh on       puts them in         hdmi.sh off      puts the ones from before back
 #   hdmi.sh state    on or off            hdmi.sh report   writes what the port says to a file
+#   hdmi.sh start    turns the port on until the next restart; nothing of it runs before that
 # Run as root by "XeGfx HDMI.app". It deletes nothing: old files are moved to a temporary folder, which macOS empties.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -47,7 +48,7 @@ swap() {                                          # puts the three kexts from fo
 case "${1:-}" in
   state) if ours; then echo on; else echo off; fi; exit 0;;
   report)
-    F=${2:?}; { date; sw_vers; sysctl -n kern.bootargs; nvram xegfx-hdmi xegfx-hdmi-try 2>&1
+    F=${2:?}; { date; sw_vers; sysctl -n kern.bootargs; echo "debug.xefb_hdmi: $(sysctl -n debug.xefb_hdmi 2>&1)"
       echo "== port"; ioreg -lw0 -r -c XeGfxIntelHDMIFramebuffer -d1 | grep -E '"(XeHDMI|IOFB|IOPower|NVRM|AAPL|IOAccel)|XeGfxIntelHDMI' | cut -c1-900
       echo "== panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep -E '"XeFB' | cut -c1-400
       echo "== displays"; ioreg -lw0 -r -c IODisplayConnect | grep -E '\+-o|DisplayProductID|DisplayVendorID' | cut -c1-200; system_profiler SPDisplaysDataType 2>/dev/null
@@ -58,6 +59,22 @@ case "${1:-}" in
     } >"$F" 2>&1; chmod 644 "$F"; echo "$F"; exit 0;;
 esac
 [ "$(id -u)" = 0 ] || stop "This needs your password."
+if [ "${1:-}" = start ]; then
+  ours || stop "It is not installed yet."
+  s=$(sysctl -n debug.xefb_hdmi 2>/dev/null) || stop "The new driver is not running yet. Restart your Mac first."
+  if [ "$s" = 0 ]; then
+    [ "$(( $(date +%s) - $(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/') ))" -ge 300 ] || stop "Wait until your Mac has been on for 5 minutes, then try again."
+    sync; sysctl debug.xefb_hdmi=1 >/dev/null 2>&1 || stop "The port did not start. Make a report, then send it."
+  fi
+  for i in 1 2 3 4 5 6 7 8 9 10; do s=$(sysctl -n debug.xefb_hdmi); [ "$s" -lt 2 ] || break; sleep 1; done
+  case "$s" in
+    1) echo "LOGOUT";;
+    2) echo "HDMI is on. Plug in the cable now. The picture should come within a few seconds.";;
+    3) echo "The display is connected, but its picture is not on yet. If it stays dark, make a report.";;
+    4) echo "HDMI is on and the picture is running.";;
+  esac
+  exit 0
+fi
 T=$(mktemp -d /private/tmp/xh.XXXXXX) || stop "No temporary folder."; chmod 755 "$T"
 case "${1:-}" in
   on)
@@ -68,13 +85,12 @@ case "${1:-}" in
     mkdir -p "$S" "$T/keep"; for k in $KX; do ditto "$EXT/$k.kext" "$T/keep/$k.kext" || stop "Could not save the current driver. Nothing was changed."; done
     swap "$A/kexts" || stop "Not installed, everything is as it was."
     [ ! -e "$S/before" ] || mv "$S/before" "$T/before.old"; mv "$T/keep" "$S/before"
-    nv -d xegfx-hdmi-try; nv xegfx-hdmi=%01; confirmed
-    echo "Installed. Unplug the HDMI cable, then restart your Mac.";;
+    cp -p "$T/before.kc" "$S/before.kc"; nv -d xegfx-hdmi-try; nv -d xegfx-hdmi; sync; confirmed
+    echo "Installed. Restart your Mac now. HDMI stays off until you turn it on.";;
   off)
     ours || stop "There is nothing to undo."
-    nv -d xegfx-hdmi; nv -d xegfx-hdmi-try        # off from the next start on, whatever happens below
-    [ -d "$S/before/XeGfxIntelFB.kext" ] || stop "HDMI is off from the next start on. The old files are not there any more."
-    swap "$S/before" || stop "The old files could not be put back, but HDMI is off from the next start on."
+    [ -d "$S/before/XeGfxIntelFB.kext" ] || stop "The old files are not there any more. Nothing was changed."
+    swap "$S/before" || stop "The old files could not be put back, everything is as it was."
     mv "$S/before" "$T/before.used"; confirmed; echo "The version from before is back. Restart your Mac now.";;
-  *) stop "on, off, state or report";;
+  *) stop "on, off, start, state or report";;
 esac
