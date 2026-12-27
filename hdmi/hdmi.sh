@@ -1,0 +1,80 @@
+#!/bin/bash
+# HDMI for XeGfx 0.3.0 on the ThinkPad T14 Gen 4: three of its kexts and the kernel collection they are in.
+#   hdmi.sh on       puts them in         hdmi.sh off      puts the ones from before back
+#   hdmi.sh state    on or off            hdmi.sh report   writes what the port says to a file
+# Run as root by "XeGfx HDMI.app". It deletes nothing: old files are moved to a temporary folder, which macOS empties.
+set -u
+export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+A=$(cd "$(dirname "$0")" && pwd); R=${T_ROOT:-}; EXT=$R/Library/Extensions; B=$R/Library/XeGfx-G15; S=$B/hdmi
+KC=$R/Library/KernelCollections/AuxiliaryKernelExtensions.kc
+KB=/System/Library/KernelCollections/BootKernelExtensions.kc; KS=/System/Library/KernelCollections/SystemKernelExtensions.kc
+KER=/System/Library/Kernels/kernel; KARG=(--allow-missing-kdk); [ ! -f "$KER" ] || KARG+=(--kernel "$KER")
+KX="XeGfxIntelFB XeGfxAGDC XeGfxAccel"
+stop() { echo "$*"; exit 1; }
+sum() { shasum -a 256 < "$1" 2>/dev/null; }
+nv() { [ -n "$R" ] || nvram "$@" >/dev/null 2>&1; }
+ours() { grep -q XeGfxIntelHDMIFramebuffer "$EXT/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB" 2>/dev/null; }
+list() { kmutil inspect -a x86_64 -A "$1" 2>/dev/null | awk -F'\t' '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ {print $1}' | sort -u; }
+# kexts of the collection that live outside /Library/Extensions: kmutil only reads the folder it is given
+outside() { kmutil inspect -a x86_64 -A "$KC" 2>/dev/null | awk -F'\t' -v e="$EXT/" '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ && $3 ~ /^\// && index($3, e) != 1 {print $3}' | sort -u; }
+build() {                                         # folder with the kexts, new collection. The same kexts as now must be in it
+  local more=() k
+  while IFS= read -r k; do [ ! -d "$k" ] || more+=(--bundle-path "$k"); done < <(outside)
+  kmutil create -n aux --volume-root / "${KARG[@]}" -B "$KB" -S "$KS" --repository "$1" ${more[@]+"${more[@]}"} -A "$2" -z >"$T/kmutil.txt" 2>&1 || { tail -4 "$T/kmutil.txt"; return 1; }
+  list "$KC" >"$T/was"; list "$2" >"$T/now"
+  [ -s "$T/was" ] && [ -z "$(comm -23 "$T/was" "$T/now")" ] || { echo "missing from the new collection: $(comm -23 "$T/was" "$T/now" | tr '\n' ' ')"; return 1; }
+}
+own() { xattr -cr "$@"; chown -R root:wheel "$@"; chmod -R go-w,a+rX "$@"; }
+confirmed() {                                     # XeGfx counts a start as failed until the desktop was up for 3 minutes
+  local i; [ -z "$R" ] || return 0
+  for i in $(seq 1 66); do case "$(nvram xegfx-boot-starts 2>/dev/null | awk '{ print $2 }')" in ''|%00|%80) return 0;; esac; sleep 5; done
+}
+swap() {                                          # puts the three kexts from folder $1 in place, with a new collection. Undoes itself
+  local k n
+  for k in $KX; do [ -d "$1/$k.kext" ] || { echo "$k.kext is missing."; return 1; }; done
+  mkdir -p "$T/ext" "$T/out"
+  for k in "$EXT"/*.kext; do n=$(basename "$k" .kext); case " $KX " in *" $n "*) ;; *) ditto "$k" "$T/ext/$n.kext" || return 1;; esac; done
+  for k in $KX; do ditto "$1/$k.kext" "$T/ext/$k.kext" || return 1; done
+  own "$T/ext"; for k in $KX; do codesign --verify --strict "$T/ext/$k.kext" 2>/dev/null || { echo "$k.kext did not pass its check."; return 1; }; done
+  build "$T/ext" "$T/try.kc" || return 1          # a trial in the temporary folder first
+  back() { local j; for j in $KX; do [ ! -d "$T/out/$j.kext" ] || { [ ! -d "$EXT/$j.kext" ] || mv "$EXT/$j.kext" "$T/$j.failed.$RANDOM"; mv "$T/out/$j.kext" "$EXT/$j.kext"; }; done; }
+  for k in $KX; do mv "$EXT/$k.kext" "$T/out/" && ditto "$T/ext/$k.kext" "$EXT/$k.kext" || { back; return 1; }; done
+  for k in $KX; do own "$EXT/$k.kext"; done
+  build "$EXT" "$KC.hdmi-new" || { back; mv "$KC.hdmi-new" "$T/" 2>/dev/null; return 1; }
+  cp -p "$KC" "$T/before.kc" && mv -f "$KC.hdmi-new" "$KC" || { back; [ -s "$KC" ] || cp -p "$T/before.kc" "$KC"; return 1; }
+  sync
+}
+case "${1:-}" in
+  state) if ours; then echo on; else echo off; fi; exit 0;;
+  report)
+    F=${2:?}; { date; sw_vers; sysctl -n kern.bootargs; nvram xegfx-hdmi xegfx-hdmi-try 2>&1
+      echo "== port"; ioreg -lw0 -r -c XeGfxIntelHDMIFramebuffer -d1 | grep -E '"(XeHDMI|IOFB|IOPower|NVRM|AAPL|IOAccel)|XeGfxIntelHDMI' | cut -c1-900
+      echo "== panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep -E '"XeFB' | cut -c1-400
+      echo "== displays"; ioreg -lw0 -r -c IODisplayConnect | grep -E '\+-o|DisplayProductID|DisplayVendorID' | cut -c1-200; system_profiler SPDisplaysDataType 2>/dev/null
+      echo "== service"; sysctl debug 2>/dev/null | grep -E 'xegfx_agdc|xeaccel(fb|_iop|_heads|_pipe|_igpu)|xefb_(power|sleep_info)' | cut -c1-600
+      echo "== sound"; ioreg -lw0 -r -c IOHDACodecDevice -d1 | grep -E 'IOHDACodec(VendorID|Address)' ; ioreg -rc IOAudioEngine -d1 | grep -E 'IOAudioEngineDescription|\+-o' | cut -c1-160
+      echo "== log"; dmesg 2>/dev/null | grep -iE 'XeGfxIntelFB|XeGfxAccel|NVAccel|agdc|IOG' | tail -250
+      log show --last 20m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "XeGfxIntelFB: hdmi"' 2>/dev/null | tail -120
+    } >"$F" 2>&1; chmod 644 "$F"; echo "$F"; exit 0;;
+esac
+[ "$(id -u)" = 0 ] || stop "This needs your password."
+T=$(mktemp -d /private/tmp/xh.XXXXXX) || stop "No temporary folder."; chmod 755 "$T"
+case "${1:-}" in
+  on)
+    (cd "$A" && shasum -a 256 -c SHA256SUMS --quiet >/dev/null 2>&1) || stop "A file of this app is damaged. Download it again. Nothing was changed."
+    [ "$(cat "$B/VERSAO" 2>/dev/null)" = v0.3.0 ] || stop "This is for XeGfx 0.3.0. Nothing was changed."
+    if ours; then stop "It is already installed."; fi
+    [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$EXT/XeGfxIntelFB.kext/Contents/Info.plist" 2>/dev/null)" = 0.15.3 ] || stop "The display driver installed now is not the T14 one (0.15.3). Nothing was changed."
+    mkdir -p "$S" "$T/keep"; for k in $KX; do ditto "$EXT/$k.kext" "$T/keep/$k.kext" || stop "Could not save the current driver. Nothing was changed."; done
+    swap "$A/kexts" || stop "Not installed, everything is as it was."
+    [ ! -e "$S/before" ] || mv "$S/before" "$T/before.old"; mv "$T/keep" "$S/before"
+    nv -d xegfx-hdmi-try; nv xegfx-hdmi=%01; confirmed
+    echo "Installed. Unplug the HDMI cable, then restart your Mac.";;
+  off)
+    ours || stop "There is nothing to undo."
+    nv -d xegfx-hdmi; nv -d xegfx-hdmi-try        # off from the next start on, whatever happens below
+    [ -d "$S/before/XeGfxIntelFB.kext" ] || stop "HDMI is off from the next start on. The old files are not there any more."
+    swap "$S/before" || stop "The old files could not be put back, but HDMI is off from the next start on."
+    mv "$S/before" "$T/before.used"; confirmed; echo "The version from before is back. Restart your Mac now.";;
+  *) stop "on, off, state or report";;
+esac

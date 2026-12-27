@@ -1,0 +1,43 @@
+name: XeGfx HDMI for the T14 Gen 4
+on: {push: {branches: [xegfx-hdmi]}}
+permissions: {contents: write}
+jobs:
+  kexts:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: sources
+        run: |
+          set -e; cd $RUNNER_TEMP; sw_vers; xcrun clang --version | head -1
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; echo "479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.0
+          git clone -q --depth 1 -b v0.3.0 https://github.com/rodgod-rr/XeGfx-intel-drivers.git xg; git -C xg log -1 --format='%h %s'; cp -R xg base
+          git clone -q --depth 1 -b 615.78.08 https://github.com/NVIDIA/open-gpu-kernel-modules.git ogkm
+          git -C xg apply --whitespace=nowarn $GITHUB_WORKSPACE/hdmi/xegfx-0.3.0-t14-hdmi.patch; git -C xg diff --stat
+      - name: the register sequences against the model
+        run: cd $RUNNER_TEMP/xg && clang++ -std=c++17 -O1 -Wno-parentheses -fsanitize=address,undefined g15/teste_hdmi.cpp -o /tmp/th && /tmp/th
+      - name: build, the release's source first
+        run: |
+          set -e; cd $RUNNER_TEMP; export SDKROOT=$(xcrun --show-sdk-path) OGKM=$PWD/ogkm; echo $SDKROOT
+          for t in base xg; do export OUTROOT=$PWD/out-$t; for k in xegfxintelfb xegfxagdc xegfxaccel; do bash $t/build/build_$k.sh || { for e in $(find out-$t -name '*.err'); do grep -A4 "error" $e | head -60; done; exit 3; }; done; done
+          grep -h "warning:" out-xg/*/*.err out-xg/*/*/*.err 2>/dev/null | grep -i "hdmi\|NVXeScreen" | head || true
+          K=XeGfx-0.3.0/kexts; f() { find out-$1 -path "*$2.kext/Contents/MacOS/$2"; }
+          for k in XeGfxAccel XeGfxAGDC XeGfxIntelFB; do a=$K/$k.kext/Contents/MacOS/$k; for x in $a $(f base $k) $(f xg $k); do nm -u $x | sort > /tmp/$(echo $x | cut -d/ -f1).u; size -m $x | grep -E "__text" | head -1; done
+            echo "$k: imports, release and the same source built here:"; diff /tmp/XeGfx-0.3.0.u /tmp/out-base.u && echo same; echo "$k: new imports:"; diff /tmp/out-base.u /tmp/out-xg.u || true; done
+      - name: package the app and try it on a copy
+        run: |
+          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE; mkdir -p H/kexts
+          for k in XeGfxAccel XeGfxAGDC XeGfxIntelFB; do ditto "$(dirname $(dirname $(dirname $(find out-xg -path "*$k.kext/Contents/MacOS/$k"))))" H/kexts/$k.kext; xattr -cr H/kexts/$k.kext; codesign -f -s - H/kexts/$k.kext; codesign --verify --strict H/kexts/$k.kext; done
+          cp $W/hdmi/hdmi.sh H/; chmod 755 H/hdmi.sh; (cd H; find hdmi.sh kexts -type f | sort | xargs shasum -a 256 > SHA256SUMS)
+          osacompile -o "XeGfx HDMI.app" $W/hdmi/app.applescript; ditto H "XeGfx HDMI.app/Contents/Resources/hdmi"; xattr -cr "XeGfx HDMI.app"; codesign -f -s - "XeGfx HDMI.app"; codesign --verify --strict "XeGfx HDMI.app"
+          ditto -c -k --keepParent "XeGfx HDMI.app" XeGfx-HDMI.zip; ls -la XeGfx-HDMI.zip
+          # a Mac with XeGfx 0.3.0 on it: its kexts, and a collection made of them
+          export T_ROOT=$RUNNER_TEMP/r; E=$T_ROOT/Library/Extensions; mkdir -p $E $T_ROOT/Library/XeGfx-G15 $T_ROOT/Library/KernelCollections; echo v0.3.0 > $T_ROOT/Library/XeGfx-G15/VERSAO
+          for k in XeGfx-0.3.0/kexts/*.kext; do ditto $k $E/$(basename $k); done; ditto $(dirname $(dirname $(dirname $(find out-base -path "*XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB")))) $E/XeGfxIntelFB.kext
+          /usr/libexec/PlistBuddy -c 'Set CFBundleVersion 0.15.3' $E/XeGfxIntelFB.kext/Contents/Info.plist; for k in $E/*.kext; do codesign -f -s - $k 2>/dev/null; done; sudo chown -R root:wheel $E; ls /System/Library/Kernels /System/Library/KernelCollections
+          KC=$T_ROOT/Library/KernelCollections/AuxiliaryKernelExtensions.kc; KE=; [ ! -f /System/Library/Kernels/kernel ] || KE="--kernel /System/Library/Kernels/kernel"
+          sudo kmutil create -n aux --volume-root / --allow-missing-kdk $KE -B /System/Library/KernelCollections/BootKernelExtensions.kc -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository $E -A $KC -z; ls -la $KC
+          s() { sudo T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" "$@"; }; h() { find $E -type f | sort | sudo xargs shasum -a 256 | shasum; }
+          H0=$(h); [ "$(s state)" = off ]; if s off; then exit 1; fi; s on; [ "$(s state)" = on ]; if s on; then exit 1; fi; kmutil inspect -a x86_64 -A $KC | grep -i xegfx; nm $E/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB | grep -c HDMI
+          s off; [ "$(s state)" = off ]; [ "$(h)" = "$H0" ]; echo v9 > $T_ROOT/Library/XeGfx-G15/VERSAO; if s on; then exit 1; fi; [ "$(h)" = "$H0" ]; s report /tmp/rep.txt; head -c 600 /tmp/rep.txt; echo "T app ok"
+          cd $W; mkdir send; cp $RUNNER_TEMP/XeGfx-HDMI.zip send/; git config user.name build; git config user.email build@users.noreply.github.com; git checkout -q --orphan xegfx-hdmi-out; git rm -rq --cached .; git add -f send; git commit -q -m "XeGfx HDMI app, built from branch xegfx-hdmi [skip ci]"; git push -q -f origin xegfx-hdmi-out
