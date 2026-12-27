@@ -1,0 +1,43 @@
+name: XeGfx speed, samples
+on: {push: {branches: [xegfx-speed]}}
+permissions: {contents: write}
+jobs:
+  samples:
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: |
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu; xcodebuild -version; cd $RUNNER_TEMP
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; shasum -a 256 x.zip; unzip -q x.zip; xattr -cr XeGfx-0.3.0
+          clang -O2 -w $GITHUB_WORKSPACE/speed/airtext.c -o airtext; clang -O2 -w $GITHUB_WORKSPACE/speed/one.c -o one
+          find /System/Library /Library -name "*.metallib" -size +300k 2>/dev/null | xargs ls -la 2>/dev/null | awk '{print $5,$9}' | sort -rn | head -40
+      - name: open source shaders, as text
+        run: |
+          cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1)
+          xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain | tail -2; xcrun metal --version; }
+          mkdir osrc; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp; git clone -q --depth 1 https://github.com/ml-explore/mlx
+          (cd llama.cpp/ggml/src/ggml-metal && sed -e '/#include "ggml-common.h"/{r ../ggml-common.h' -e 'd;}' -e '/__embed_ggml-common.h__/d' ggml-metal.metal > $RUNNER_TEMP/osrc/ggml.metal; cp ggml-metal-impl.h $RUNNER_TEMP/osrc/)
+          xcrun metal -O2 -c osrc/ggml.metal -I osrc -o osrc/ggml.air 2>&1 | grep error | head -5; xcrun metallib osrc/ggml.air -o osrc/ggml.metallib
+          for f in $(find mlx/mlx/backend/metal/kernels -name "*.metal" | head -60); do n=$(basename $f .metal); xcrun metal -O2 -c $f -I mlx -o osrc/m-$n.air 2>/dev/null && xcrun metallib osrc/m-$n.air -o osrc/m-$n.metallib; done
+          curl -fsSL -o b.dmg https://download.blender.org/release/Blender4.5/blender-4.5.18-macos-x64.dmg && { hdiutil attach -quiet -nobrowse -mountpoint $PWD/m b.dmg; K=$(find m/Blender.app -type d -path "*cycles/source" | head -1); echo "$K"; cp -R "$K" cyc; hdiutil detach -quiet m; }
+          ls cyc cyc/kernel/device/metal || true
+          [ -d cyc ] && xcrun metal -O2 -c cyc/kernel/device/metal/kernel.metal -I cyc -std=metal3.0 -DWITH_NANOVDB=0 -o osrc/cycles.air 2>&1 | grep error | head -5; [ -f osrc/cycles.air ] && xcrun metallib osrc/cycles.air -o osrc/cycles.metallib
+          ls -la osrc/*.metallib | awk '{print $5,$9}'
+          mkdir oa ol; python3 $GITHUB_WORKSPACE/speed/split.py osrc/ggml.metallib oa/ggml 6; [ -f osrc/cycles.metallib ] && python3 $GITHUB_WORKSPACE/speed/split.py osrc/cycles.metallib oa/cycles 1
+          for f in osrc/m-*.metallib; do python3 $GITHUB_WORKSPACE/speed/split.py $f oa/$(basename $f .metallib) 25; done | tail -5
+          for d in oa/*; do find $d -name "*.air" | xargs -n 40 ./airtext "$L" ol; done | grep -v " 0 unreadable" | head; rm -f ol/*.p5.ll; ls ol | wc -l; du -sh ol
+      - name: macOS's own shaders, numbers only
+        run: |
+          cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); D=$PWD/XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib
+          Q=$(find /System/Library/Frameworks/QuartzCore.framework -name "default.metallib" | head -1); I=$(find /System/Library/Frameworks/CoreImage.framework -name "*.metallib" -size +300k | head -2)
+          mkdir -p qa ql; for f in $Q $I; do python3 $GITHUB_WORKSPACE/speed/split.py $f qa 40; done
+          find qa -name "*.air" | xargs -n 40 ./airtext "$L" ql | tail -3; rm -f ql/*.p5.ll; ls ql | wc -l; du -sh ql
+          V=1 ./one $D 1 ql/*.ll > q.txt; tail -1 q.txt; sort -rn q.txt | head -12; sort -n q.txt | awk '{a[NR]=$1} END {print "median",a[int(NR/2)],"p90",a[int(NR*.9)]}'
+          ( ./one $D 200 $(ls ql/*.ll | head -60) > /dev/null 2>&1 & P=$!; sleep 2; sample $P 15 -mayDie -file s.txt >/dev/null 2>&1; kill $P ); grep -A60 "Sort by top of stack" s.txt | cut -c1-160 | head -70
+      - name: send the open source ones
+        run: |
+          cd $RUNNER_TEMP; ls -S ol | head -5; mkdir send; tar -cJf send/open-ll.tar.xz ol; cp q.txt send/; ls -la send
+          cd $GITHUB_WORKSPACE; cp -R $RUNNER_TEMP/send .; git config user.name build; git config user.email build@users.noreply.github.com
+          git checkout -q --orphan xegfx-speed-out; git rm -rq --cached .; git add -f send; git commit -q -m "Open source shader text [skip ci]"; git push -q -f origin xegfx-speed-out
