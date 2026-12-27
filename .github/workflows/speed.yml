@@ -1,44 +1,52 @@
-name: XeGfx speed, samples
+name: XeGfx speed
 on: {push: {branches: [xegfx-speed]}}
-permissions: {contents: write}
+permissions: {contents: read, actions: read}
 jobs:
-  samples:
+  translator:
     runs-on: macos-26-intel
-    timeout-minutes: 100
+    timeout-minutes: 170
+    env: {GH_TOKEN: "${{ github.token }}"}
     steps:
       - uses: actions/checkout@v4
-      - name: tools
+      - name: tools, the released driver and the Blender build in use now
         run: |
-          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu; xcodebuild -version; cd $RUNNER_TEMP
-          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; shasum -a 256 x.zip; unzip -q x.zip; xattr -cr XeGfx-0.3.0
-          clang -O2 -w $GITHUB_WORKSPACE/speed/airtext.c -o airtext; clang -O2 -w $GITHUB_WORKSPACE/speed/one.c -o one
-          find /System/Library /Library -name "*.metallib" -size +300k 2>/dev/null | xargs ls -la 2>/dev/null | awk '{print $5,$9}' | sort -rn | head -40
-      - name: open source shaders, as text
+          cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/speed
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; echo "479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.0
+          for t in airtext same stress; do clang -O2 -w $W/$t.c -o $t; done
+          gh run download 51937353347 -n xlate -D now; (cd now && shasum -a 256 -c SHA256SUMS)
+          for l in XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib now/libnvmtl_translate.dylib; do dwarfdump --uuid $l; shasum -a 256 $l; done
+      - name: macOS's own shaders, as the driver reads them
         run: |
-          cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1)
-          xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain | tail -2; xcrun metal --version; }
-          mkdir osrc; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp; git clone -q --depth 1 https://github.com/ml-explore/mlx
-          set +e; G=llama.cpp/ggml/src/ggml-metal; find $G -name "*.metal" | head -40
-          for f in $(find $G -name "*.metal"); do n=$(basename $f .metal); sed -e '/#include "ggml-common.h"/{r llama.cpp/ggml/src/ggml-common.h' -e 'd;}' -e '/__embed_ggml-common.h__/d' $f > osrc/g-$n.metal
-            xcrun metal -O2 -c osrc/g-$n.metal -I $G -I llama.cpp/ggml/src -I llama.cpp/ggml/include -o osrc/g-$n.air 2>&1 | grep error | head -3; [ -f osrc/g-$n.air ] && xcrun metallib osrc/g-$n.air -o osrc/g-$n.metallib; done
-          for f in $(find mlx/mlx/backend/metal/kernels -name "*.metal" | head -60); do n=$(basename $f .metal); xcrun metal -O2 -c $f -I mlx -o osrc/m-$n.air 2>/dev/null && xcrun metallib osrc/m-$n.air -o osrc/m-$n.metallib; done
-          curl -fsSL -o b.dmg https://download.blender.org/release/Blender4.5/blender-4.5.18-macos-x64.dmg && { hdiutil attach -quiet -nobrowse -mountpoint $PWD/m b.dmg; K=$(find m/Blender.app -type d -path "*cycles/source" | head -1); echo "$K"; cp -R "$K" cyc; hdiutil detach -quiet m; }
-          ls cyc cyc/kernel/device/metal || true
-          [ -d cyc ] && xcrun metal -O2 -c cyc/kernel/device/metal/kernel.metal -I cyc -std=metal3.0 -DWITH_NANOVDB=0 -o osrc/cycles.air 2>&1 | grep error | head -5; [ -f osrc/cycles.air ] && xcrun metallib osrc/cycles.air -o osrc/cycles.metallib
-          ls -la osrc/*.metallib | awk '{print $5,$9}'
-          mkdir oa ol; for f in osrc/g-*.metallib; do python3 $GITHUB_WORKSPACE/speed/split.py $f oa/$(basename $f .metallib) 5; done; [ -f osrc/cycles.metallib ] && python3 $GITHUB_WORKSPACE/speed/split.py osrc/cycles.metallib oa/cycles 1
-          for f in osrc/m-*.metallib; do python3 $GITHUB_WORKSPACE/speed/split.py $f oa/$(basename $f .metallib) 25; done | tail -5
-          for d in oa/*; do find $d -name "*.air" | xargs -n 40 ./airtext "$L" ol; done | grep -v " 0 unreadable" | head; rm -f ol/*.p5.ll; ls ol | wc -l; du -sh ol
-      - name: macOS's own shaders, numbers only
+          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/speed; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); S=/System/Library; mkdir -p qa ql ol
+          n() { find $S/$1 -name "*.metallib" 2>/dev/null | while read f; do python3 $W/split.py "$f" qa/$3 $2 2>&1 | tail -1; done; }
+          n Frameworks/QuartzCore.framework 1 qc; n Frameworks/CoreImage.framework 8 ci; n Frameworks/VideoToolbox.framework 1 vt; n PrivateFrameworks/RenderBox.framework 1 rb
+          n PrivateFrameworks/VectorKit.framework 4 vk; n Frameworks/SceneKit.framework 4 sk; n PrivateFrameworks/CoreRE.framework 8 re; n PrivateFrameworks/CoreUI.framework 1 cu; n PrivateFrameworks/HDRProcessing.framework 4 hd
+          n Frameworks/MetalPerformanceShaders.framework 60 mps; n PrivateFrameworks/AvatarKit.framework 8 av; n Frameworks/MetalFX.framework 1 fx; n PrivateFrameworks/SkyLight.framework 1 sl; n Frameworks/SpriteKit.framework 1 sp; n Frameworks/AppKit.framework 1 ak
+          for d in qa/*; do t=$(basename $d); mkdir -p w/$t; find $d -name "*.air" | xargs -n 8 -P 4 ./airtext "$L" w/$t 2>/dev/null | grep -v " 0 unreadable" | head -2; rm -f w/$t/*.p5.ll; for f in w/$t/*.ll; do mv "$f" "ql/$t-$(basename $f)" 2>/dev/null; done; done
+          find ql -size +1500k -delete; ls ql | sed 's/-.*//' | sort | uniq -c; du -sh ql
+          git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-speed-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/open-ll.tar.xz | tar -xJ -C .; rm -f ol/cycles* ol/stdout*; find ol -size +350k -delete; ls ol | awk 'NR%3' | sed 's/^/ol\//' | xargs rm -f; ls ol | wc -l
+      - name: the translator's own tests
         run: |
-          set +e; cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); D=$PWD/XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib
-          Q=$(find /System/Library/Frameworks/QuartzCore.framework -name "default.metallib" | head -1); I=$(find /System/Library/Frameworks/CoreImage.framework -name "*.metallib" -size +300k | head -2)
-          mkdir -p qa ql; for f in $Q $I; do python3 $GITHUB_WORKSPACE/speed/split.py $f qa 40; done
-          find qa -name "*.air" | xargs -n 40 ./airtext "$L" ql | tail -3; rm -f ql/*.p5.ll; ls ql | wc -l; du -sh ql
-          V=1 ./one $D 1 ql/*.ll > q.txt; tail -1 q.txt; sort -rn q.txt | head -12; sort -n q.txt | awk '{a[NR]=$1} END {print "median",a[int(NR/2)],"p90",a[int(NR*.9)]}'
-          ( ./one $D 200 $(ls ql/*.ll | head -60) > /dev/null 2>&1 & P=$!; sleep 2; sample $P 15 -mayDie -file s.txt >/dev/null 2>&1; kill $P ); grep -A60 "Sort by top of stack" s.txt | cut -c1-160 | head -70
-      - name: send the open source ones
+          cd speed/translator; cargo test --release --manifest-path translator/Cargo.toml --target-dir $RUNNER_TEMP/tt 2>&1 | grep -E "^test result|FAILED|panicked|error" | head -40
+          cargo test --release --manifest-path wrapper/Cargo.toml --target-dir $RUNNER_TEMP/tt 2>&1 | grep -E "^test result|FAILED|panicked|error" | head -40
+      - name: build, trained on a quarter of the shaders
         run: |
-          cd $RUNNER_TEMP; ls -S ol | head -5; mkdir send; tar -cJf send/open-ll.tar.xz ol; cp q.txt send/; ls -la send
-          cd $GITHUB_WORKSPACE; cp -R $RUNNER_TEMP/send .; git config user.name build; git config user.email build@users.noreply.github.com
-          git checkout -q --orphan xegfx-speed-out; git rm -rq --cached .; git add -f send; git commit -q -m "Open source shader text [skip ci]"; git push -q -f origin xegfx-speed-out
+          X=$PWD/speed/translator; T=$RUNNER_TEMP; rustup component add llvm-tools >/dev/null 2>&1; P=$(find $(rustc --print sysroot) -name llvm-profdata | head -1)
+          B="--remap-path-prefix=$X=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/build -Ctarget-cpu=x86-64-v3"
+          RUSTFLAGS="$B -Cprofile-generate=$T/prof" cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir $T/g --target x86_64-apple-darwin 2>&1 | tail -1
+          cd $T; ls ql/*.ll | awk 'NR%4==0' > train.txt; ls ol/*.ll | awk 'NR%8==0' >> train.txt; ./same g/x86_64-apple-darwin/release/libnvmtl_translate.dylib - $(cat train.txt); du -sh prof; $P merge -o prof.data prof
+          RUSTFLAGS="$B -Cprofile-use=$T/prof.data" cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir $T/u --target x86_64-apple-darwin 2>&1 | tail -1
+          mkdir out; D=out/libnvmtl_translate.dylib; cp u/x86_64-apple-darwin/release/libnvmtl_translate.dylib $D; strip -S $D; install_name_tool -id @rpath/libnvmtl_translate.dylib $D; codesign -f -s - $D
+          ls -la $D XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib; otool -L $D; otool -l $D | grep -A4 -E "VERSION_MIN|BUILD_VERSION"
+          diff <(nm -gU $D | awk '{print $3}' | grep nvmtl | sort) <(nm -gU now/libnvmtl_translate.dylib | awk '{print $3}' | grep nvmtl | sort) && echo "same exports"; nm -u $D | sort | head -80 | tr '\n' ' '
+      - name: same answers and how fast
+        run: |
+          set +e; cd $RUNNER_TEMP; D=out/libnvmtl_translate.dylib
+          for t in $(ls ql | sed 's/-.*//' | sort -u); do ls ql/$t-*.ll | xargs -n 200 ./same now/libnvmtl_translate.dylib $D > r-$t.txt; grep -hE "DIFFERS|NOW" r-$t.txt | head -5; echo "$t $(grep -h RESULT r-$t.txt | awk '{f+=$3;k+=$5;d+=$7;w+=$9;a+=$11;b+=$14} END {print "files",f,"ok",k,"differs",d,"now-works",w,"old",a,"s new",b,"s"}')"; done
+          ls ol/*.ll | xargs -n 60 ./same now/libnvmtl_translate.dylib $D > r-open.txt; grep -hE "DIFFERS|NOW" r-open.txt | head -5; echo "open $(grep -h RESULT r-open.txt | awk '{f+=$3;k+=$5;d+=$7;w+=$9;a+=$11;b+=$14} END {print "files",f,"ok",k,"differs",d,"now-works",w,"old",a,"s new",b,"s"}')"
+          echo "against the released one:"; ls ql/qc-*.ll ql/rb-*.ll | xargs -n 200 ./same XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib $D | tail -3
+          for l in now/libnvmtl_translate.dylib $D; do ./stress $l 6 $(ls ql/qc-*.ll | head -60); done
+          ! cat r-*.txt | grep -q DIFFERS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: translator, path: "${{ runner.temp }}/out"}
