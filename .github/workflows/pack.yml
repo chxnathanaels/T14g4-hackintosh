@@ -1,0 +1,39 @@
+name: XeGfx speed, package
+on: {push: {branches: [xegfx-speed]}}
+permissions: {contents: read, actions: read}
+jobs:
+  pack:
+    if: contains(github.event.head_commit.message, '[pack')
+    runs-on: macos-26-intel
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: package
+        run: |
+          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/speed; RUN=$(cat $W/run.txt); export MACOSX_DEPLOYMENT_TARGET=12.0
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; echo "479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879  x.zip" | shasum -a 256 -c; unzip -q x.zip
+          gh run download 51937353347 -R $GITHUB_REPOSITORY -n xlate -D now; gh run download $RUN -R $GITHUB_REPOSITORY -n translator -D new
+          P=T14-XeGfx-Speed; mkdir $P; cp $W/pkg/* $P/
+          O=XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib; U1=$(python3 $W/uuid.py now/libnvmtl_translate.dylib); U2=$(python3 $W/uuid.py $O); echo "blender $U1 original $U2 new $(python3 $W/uuid.py new/libnvmtl_translate.dylib)"
+          for x in "after-blender-fix $U1" "after-original $U2"; do set -- $x; cp new/libnvmtl_translate.dylib $P/$1.dylib; python3 $W/uuid.py $P/$1.dylib $2; codesign -f -s - $P/$1.dylib; codesign -v --strict $P/$1.dylib; done
+          clang -O2 -w $W/check.c -o $P/check; clang -O2 -fobjc-arc -framework Foundation -framework Metal $W/first.m -o $P/first; codesign -f -s - $P/check $P/first; chmod 755 $P/speed.sh
+          (cd $P; shasum -a 256 speed.sh check first test.ll after-*.dylib > SHA256SUMS; cat SHA256SUMS; ls -la)
+          $P/check uuid $P/after-original.dylib; $P/check same $P/after-original.dylib $P/after-blender-fix.dylib; echo same rc $?
+          if $P/check same $P/after-original.dylib $O; then echo "same is wrong"; exit 1; fi; $P/first; echo "first rc $?"
+          clang -O2 -w $W/same.c -o same; ls $W/translator/wrapper/tests/fixtures/*.ll | xargs ./same now/libnvmtl_translate.dylib $P/after-blender-fix.dylib | tail -2
+      - name: install, more, less, undo on a copy
+        run: |
+          cd $RUNNER_TEMP; P=$PWD/T14-XeGfx-Speed; ditto -c -k --keepParent $P t.zip; mkdir u; ditto -x -k t.zip u; P=$PWD/u/T14-XeGfx-Speed; xattr -w com.apple.quarantine "0081;0;Safari;" $P/*
+          for start in now XeGfx-0.3.0/nvmtl-xe; do for lv in none "7 1" "1981833728 129"; do
+            export T_ROOT=$RUNNER_TEMP/r$RANDOM; L=$T_ROOT/Library/GPUBundles/nvmtl-xe; B=$T_ROOT/Library/XeGfx-G15; mkdir -p $L $B; echo v0.3.0 > $B/VERSAO; cp $start/libnvmtl_translate.dylib $L/; H=$(shasum -a 256 < $L/libnvmtl_translate.dylib); [ "$lv" = none ] || echo "$lv" > $L/xe-live
+            U=$($P/check uuid $L/libnvmtl_translate.dylib); s() { sudo T_ROOT=$T_ROOT /bin/bash $P/speed.sh $1; }
+            set -e; echo "== $start / $lv"; s on; [ "$($P/check uuid $L/libnvmtl_translate.dylib)" = "$U" ]; $P/check same $L/libnvmtl_translate.dylib $P/after-original.dylib; sudo codesign -v $L/libnvmtl_translate.dylib; cat $L/xe-live; ls -la $L
+            s on; s more; cat $L/xe-live; s check; s less; cat $L/xe-live; [ "$(shasum -a 256 < $B/speed/translate-before.dylib)" = "$H" ]
+            s off; [ "$(shasum -a 256 < $L/libnvmtl_translate.dylib)" = "$H" ]; if [ "$lv" = none ]; then [ ! -e $L/xe-live ]; else [ "$(cat $L/xe-live)" = "$lv" ]; fi; if s off; then exit 1; fi; set +e
+          done; done; echo "T all states ok"
+          export T_ROOT=$RUNNER_TEMP/bad; L=$T_ROOT/Library/GPUBundles/nvmtl-xe; B=$T_ROOT/Library/XeGfx-G15; mkdir -p $L $B; cp $P/check $L/libnvmtl_translate.dylib; echo v0.3.0 > $B/VERSAO; H=$(shasum -a 256 < $L/libnvmtl_translate.dylib)
+          if s on; then echo "accepted an unknown one"; exit 1; fi; [ "$(shasum -a 256 < $L/libnvmtl_translate.dylib)" = "$H" ] && [ ! -e $L/xe-live ] && echo "T unknown ok"
+          cp now/libnvmtl_translate.dylib $L/; echo v0.4.0 > $B/VERSAO; if s on; then exit 1; fi; echo v0.3.0 > $B/VERSAO; echo "abc x" > $L/xe-live; if s on; then exit 1; fi; [ "$(cat $L/xe-live)" = "abc x" ]; cmp $L/libnvmtl_translate.dylib now/libnvmtl_translate.dylib; echo "T refusals ok"
+          echo x | sudo tee -a $P/test.ll > /dev/null; if s on; then exit 1; fi; echo "T damaged ok"
+      - uses: actions/upload-artifact@v4
+        with: {name: T14-XeGfx-Speed, path: "${{ runner.temp }}/T14-XeGfx-Speed"}

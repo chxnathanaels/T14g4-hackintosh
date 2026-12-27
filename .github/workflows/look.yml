@@ -1,0 +1,39 @@
+name: XeGfx speed, looking into a crash
+on: {push: {branches: [xegfx-speed]}}
+permissions: {contents: read, actions: read}
+jobs:
+  each:
+    if: contains(github.event.head_commit.message, '[look')
+    runs-on: macos-26-intel
+    timeout-minutes: 80
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools, the released driver and the Blender build in use now
+        run: |
+          cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/speed
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; echo "479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.0
+          for t in airtext same stress; do clang -O2 -w $W/$t.c -o $t; done
+          gh run download 51937353347 -R $GITHUB_REPOSITORY -n xlate -D now; (cd now && shasum -a 256 -c SHA256SUMS)
+          for l in XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib now/libnvmtl_translate.dylib; do dwarfdump --uuid $l; shasum -a 256 $l; done
+      - name: macOS's own shaders, as the driver reads them
+        run: |
+          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/speed; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); S=/System/Library; mkdir -p qa ql ol
+          n() { find $S/$1 -name "*.metallib" 2>/dev/null | while read f; do python3 $W/split.py "$f" qa/$3 $2 2>&1 | tail -1; done; }
+          n Frameworks/QuartzCore.framework 1 qc; n Frameworks/CoreImage.framework 8 ci; n Frameworks/VideoToolbox.framework 1 vt; n PrivateFrameworks/RenderBox.framework 1 rb
+          n PrivateFrameworks/VectorKit.framework 4 vk; n Frameworks/SceneKit.framework 4 sk; n PrivateFrameworks/CoreRE.framework 8 re; n PrivateFrameworks/CoreUI.framework 1 cu; n PrivateFrameworks/HDRProcessing.framework 4 hd
+          n Frameworks/MetalPerformanceShaders.framework 60 mps; n PrivateFrameworks/AvatarKit.framework 8 av; n Frameworks/MetalFX.framework 1 fx; n PrivateFrameworks/SkyLight.framework 1 sl; n Frameworks/SpriteKit.framework 1 sp; n Frameworks/AppKit.framework 1 ak
+          for d in qa/*; do t=$(basename $d); mkdir -p w/$t; find $d -name "*.air" | xargs -n 8 -P 4 ./airtext "$L" w/$t 2>/dev/null | grep -v " 0 unreadable" | head -2; rm -f w/$t/*.p5.ll; for f in w/$t/*.ll; do mv "$f" "ql/$t-$(basename $f)" 2>/dev/null; done; done
+          find ql -size +1500k -delete; ls ql | sed 's/-.*//' | sort | uniq -c; du -sh ql
+          git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-speed-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/open-ll.tar.xz | tar -xJ -C .; rm -f ol/cycles* ol/stdout*; find ol -size +350k -delete; ls ol | awk 'NR%3' | sed 's/^/ol\//' | xargs rm -f; ls ol | wc -l
+      - name: every shader by itself, both translators
+        run: |
+          set +e; X=$PWD/speed/translator; cd $RUNNER_TEMP
+          one() { ls ql/*.ll ol/*.ll | xargs -P 4 -I{} sh -c './same '$1' - {} >/dev/null 2>&1; r=$?; [ $r -lt 128 ] || echo "'$2' $r {}"' | sort | tee c-$2.txt | head -20; echo "$2 crashed on $(wc -l < c-$2.txt)"; }
+          one now/libnvmtl_translate.dylib blender; one XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib original
+          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir q 2>&1 | tail -1
+          one q/release/libnvmtl_translate.dylib new
+          for l in now/libnvmtl_translate.dylib q/release/libnvmtl_translate.dylib; do n=$(echo $l | cut -d/ -f1); f=$(head -1 c-blender.txt c-new.txt | grep -E "\.ll$" | head -1 | awk '{print $NF}'); [ -z "$f" ] || lldb --batch -o run -o "bt 25" -- ./same $l - $f 2>&1 | grep -E "stop reason|frame #" | cut -c1-200; done
+          echo together; ls ql/*.ll | awk 'NR%4==0' > train.txt; ls ol/*.ll | awk 'NR%8==0' >> train.txt
+          for l in now/libnvmtl_translate.dylib q/release/libnvmtl_translate.dylib; do ./same $l - $(cat train.txt) 2>/dev/null | tail -1; echo "rc $?"; lldb --batch -o run -o "bt 25" -- ./same $l - $(cat train.txt) 2>&1 | grep -E "stop reason|frame #|RESULT|exited" | cut -c1-200; done
+          ls ql/*.ll ol/*.ll | xargs -n 40 -P 3 ./same now/libnvmtl_translate.dylib q/release/libnvmtl_translate.dylib 2>/dev/null > r.txt; grep -E "DIFFERS|NOW" r.txt | head; grep -h RESULT r.txt | awk '{f+=$3;k+=$5;d+=$7;w+=$9;a+=$11;b+=$14} END {print "files",f,"ok",k,"differs",d,"now-works",w,"old",a,"s new",b,"s"}'
