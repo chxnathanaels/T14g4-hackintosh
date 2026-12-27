@@ -18,19 +18,20 @@ jobs:
           cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1)
           xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain | tail -2; xcrun metal --version; }
           mkdir osrc; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp; git clone -q --depth 1 https://github.com/ml-explore/mlx
-          (cd llama.cpp/ggml/src/ggml-metal && sed -e '/#include "ggml-common.h"/{r ../ggml-common.h' -e 'd;}' -e '/__embed_ggml-common.h__/d' ggml-metal.metal > $RUNNER_TEMP/osrc/ggml.metal; cp ggml-metal-impl.h $RUNNER_TEMP/osrc/)
-          xcrun metal -O2 -c osrc/ggml.metal -I osrc -o osrc/ggml.air 2>&1 | grep error | head -5; xcrun metallib osrc/ggml.air -o osrc/ggml.metallib
+          set +e; G=llama.cpp/ggml/src/ggml-metal; find $G -name "*.metal" | head -40
+          for f in $(find $G -name "*.metal"); do n=$(basename $f .metal); sed -e '/#include "ggml-common.h"/{r llama.cpp/ggml/src/ggml-common.h' -e 'd;}' -e '/__embed_ggml-common.h__/d' $f > osrc/g-$n.metal
+            xcrun metal -O2 -c osrc/g-$n.metal -I $G -I llama.cpp/ggml/src -I llama.cpp/ggml/include -o osrc/g-$n.air 2>&1 | grep error | head -3; [ -f osrc/g-$n.air ] && xcrun metallib osrc/g-$n.air -o osrc/g-$n.metallib; done
           for f in $(find mlx/mlx/backend/metal/kernels -name "*.metal" | head -60); do n=$(basename $f .metal); xcrun metal -O2 -c $f -I mlx -o osrc/m-$n.air 2>/dev/null && xcrun metallib osrc/m-$n.air -o osrc/m-$n.metallib; done
           curl -fsSL -o b.dmg https://download.blender.org/release/Blender4.5/blender-4.5.18-macos-x64.dmg && { hdiutil attach -quiet -nobrowse -mountpoint $PWD/m b.dmg; K=$(find m/Blender.app -type d -path "*cycles/source" | head -1); echo "$K"; cp -R "$K" cyc; hdiutil detach -quiet m; }
           ls cyc cyc/kernel/device/metal || true
           [ -d cyc ] && xcrun metal -O2 -c cyc/kernel/device/metal/kernel.metal -I cyc -std=metal3.0 -DWITH_NANOVDB=0 -o osrc/cycles.air 2>&1 | grep error | head -5; [ -f osrc/cycles.air ] && xcrun metallib osrc/cycles.air -o osrc/cycles.metallib
           ls -la osrc/*.metallib | awk '{print $5,$9}'
-          mkdir oa ol; python3 $GITHUB_WORKSPACE/speed/split.py osrc/ggml.metallib oa/ggml 6; [ -f osrc/cycles.metallib ] && python3 $GITHUB_WORKSPACE/speed/split.py osrc/cycles.metallib oa/cycles 1
+          mkdir oa ol; for f in osrc/g-*.metallib; do python3 $GITHUB_WORKSPACE/speed/split.py $f oa/$(basename $f .metallib) 5; done; [ -f osrc/cycles.metallib ] && python3 $GITHUB_WORKSPACE/speed/split.py osrc/cycles.metallib oa/cycles 1
           for f in osrc/m-*.metallib; do python3 $GITHUB_WORKSPACE/speed/split.py $f oa/$(basename $f .metallib) 25; done | tail -5
           for d in oa/*; do find $d -name "*.air" | xargs -n 40 ./airtext "$L" ol; done | grep -v " 0 unreadable" | head; rm -f ol/*.p5.ll; ls ol | wc -l; du -sh ol
       - name: macOS's own shaders, numbers only
         run: |
-          cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); D=$PWD/XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib
+          set +e; cd $RUNNER_TEMP; L=$(find $PWD/XeGfx-0.3.0 -name libLLVM.dylib | head -1); D=$PWD/XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib
           Q=$(find /System/Library/Frameworks/QuartzCore.framework -name "default.metallib" | head -1); I=$(find /System/Library/Frameworks/CoreImage.framework -name "*.metallib" -size +300k | head -2)
           mkdir -p qa ql; for f in $Q $I; do python3 $GITHUB_WORKSPACE/speed/split.py $f qa 40; done
           find qa -name "*.air" | xargs -n 40 ./airtext "$L" ql | tail -3; rm -f ql/*.p5.ll; ls ql | wc -l; du -sh ql
