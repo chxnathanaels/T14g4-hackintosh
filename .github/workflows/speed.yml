@@ -13,7 +13,7 @@ jobs:
           cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/speed
           curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; echo "479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.0
           for t in airtext same stress; do clang -O2 -w $W/$t.c -o $t; done
-          gh run download 51937353347 -n xlate -D now; (cd now && shasum -a 256 -c SHA256SUMS)
+          gh run download 51937353347 -R $GITHUB_REPOSITORY -n xlate -D now; (cd now && shasum -a 256 -c SHA256SUMS)
           for l in XeGfx-0.3.0/nvmtl-xe/libnvmtl_translate.dylib now/libnvmtl_translate.dylib; do dwarfdump --uuid $l; shasum -a 256 $l; done
       - name: macOS's own shaders, as the driver reads them
         run: |
