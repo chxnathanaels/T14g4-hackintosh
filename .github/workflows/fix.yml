@@ -1,0 +1,34 @@
+name: XeGfx Metal layer fix
+on: {push: {branches: [xegfx-fixes]}}
+permissions: {contents: write}
+jobs:
+  plugin:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the released source and the fixed one
+        run: |
+          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE; clang -O1 -fsanitize=address,undefined -I$W/plugin $W/fix/fit.c -o fit && ./fit
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.0/XeGfx-0.3.0.zip; echo "479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.0
+          git clone -q --depth 1 -b v1.4.335 https://github.com/KhronosGroup/Vulkan-Headers || git clone -q --depth 1 https://github.com/KhronosGroup/Vulkan-Headers
+          SDK=$(xcrun --show-sdk-path); echo $SDK; xcrun clang --version | head -1
+          b() { cp -R $W/plugin src-$1; if [ $1 = old ]; then cp $W/fix/NVMTLObjects.released.m src-old/NVMTLObjects.m; fi; (cd src-$1; xcrun clang -arch x86_64 -bundle -fobjc-arc -O1 -DNVMTL_RELEASE=1 -Wno-protocol -Wno-incomplete-implementation -DXEGFX_OWN_DEVICE_CLASS -include xe_names.h -mmacosx-version-min=15.0 -I../Vulkan-Headers/include -o ../plug-$1 NVMTLDevice.m nvmtl_dlss.c dlss/elfhost.c dlss/lnxlibc.c \
+            -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX -liconv 2> ../err-$1 || { grep -A3 "error:" ../err-$1 | head -40; exit 5; }); codesign -f -s - plug-$1; }
+          b old; b new
+          S=XeGfx-0.3.0/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe; for f in $S plug-old plug-new; do echo "== $f"; ls -la $f; size -m $f | grep -E "__text|__cstring|__const|total 0" | head -6; done
+          for f in $S plug-old plug-new; do nm $f | awk '{print $NF}' | sort > n-$(basename $f); otool -tV -arch x86_64 $f | grep -E "^_?[-+A-Za-z_]" | wc -l; done; diff n-NVMTLDriverXe n-plug-old | head -20; echo "symbols vs new:"; diff n-plug-old n-plug-new
+          for f in $S plug-old plug-new; do otool -L $f | tail -n +2 > l-$(basename $f); done; diff l-NVMTLDriverXe l-plug-old && echo "same libraries"
+          python3 $W/fix/fsize.py $S plug-old | head -30; python3 $W/fix/fsize.py plug-old plug-new | head -30
+      - name: package the app and try it on a copy
+        run: |
+          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE; X=XeGfx-0.3.0/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe
+          mkdir F; cp plug-new F/NVMTLDriverXe; python3 $W/fix/uuid.py F/NVMTLDriverXe $(python3 $W/fix/uuid.py $X); codesign -f -s - F/NVMTLDriverXe
+          MACOSX_DEPLOYMENT_TARGET=12.0 clang -O2 -w $W/fix/check.c -o F/check; codesign -f -s - F/check; cp $W/fix/fix.sh F/; chmod 755 F/*; (cd F; shasum -a 256 fix.sh check NVMTLDriverXe > SHA256SUMS)
+          osacompile -o "XeGfx Fixes.app" $W/fix/app.applescript; ditto F "XeGfx Fixes.app/Contents/Resources/fix"; xattr -cr "XeGfx Fixes.app"; codesign -f -s - "XeGfx Fixes.app"; codesign --verify --strict "XeGfx Fixes.app"; ls -R "XeGfx Fixes.app" | head -30
+          export T_ROOT=$RUNNER_TEMP/r; G=$T_ROOT/Library/GPUBundles; B=$T_ROOT/Library/XeGfx-G15; mkdir -p $G $B; echo v0.3.0 > $B/VERSAO; ditto XeGfx-0.3.0/NVMTLDriverXe.bundle $G/NVMTLDriverXe.bundle; codesign -f -s - $G/NVMTLDriverXe.bundle; H=$(shasum -a 256 < $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe)
+          s() { sudo T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/XeGfx Fixes.app/Contents/Resources/fix/fix.sh" $1; }
+          [ "$(s state)" = off ]; s on; [ "$(s state)" = on ]; if s on; then exit 1; fi; codesign --verify --strict $G/NVMTLDriverXe.bundle; ls -laA $G $G/NVMTLDriverXe.bundle/Contents/MacOS; cmp $G/NVMTLDriverXe.bundle/Contents/MacOS/air-runtime/libLLVM.dylib XeGfx-0.3.0/NVMTLDriverXe.bundle/Contents/MacOS/air-runtime/libLLVM.dylib
+          s off; [ "$(shasum -a 256 < $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe)" = "$H" ]; codesign --verify --strict $G/NVMTLDriverXe.bundle; if s off; then exit 1; fi; echo v9 > $B/VERSAO; if s on; then exit 1; fi; echo "T app ok"
+          ditto -c -k --keepParent "XeGfx Fixes.app" XeGfx-Fixes.zip; ls -la XeGfx-Fixes.zip
+          cd $W; mkdir send; cp $RUNNER_TEMP/XeGfx-Fixes.zip send/; git config user.name build; git config user.email build@users.noreply.github.com; git checkout -q --orphan xegfx-fixes-out; git rm -rq --cached .; git add -f send; git commit -q -m "XeGfx Fixes app, built from branch xegfx-fixes [skip ci]"; git push -q -f origin xegfx-fixes-out
