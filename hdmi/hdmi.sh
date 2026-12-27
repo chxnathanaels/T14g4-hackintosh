@@ -17,6 +17,7 @@ sum() { shasum -a 256 < "$1" 2>/dev/null; }
 nv() { [ -n "$R" ] || nvram "$@" >/dev/null 2>&1; }
 ours() { grep -q XeGfxIntelHDMIFramebuffer "$EXT/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB" 2>/dev/null; }
 current() { local k; for k in $KX; do cmp -s "$A/kexts/$k.kext/Contents/MacOS/$k" "$EXT/$k.kext/Contents/MacOS/$k" || return 1; done; }
+same() { [ ! -f "$LD" ] || cmp -s "$A/boot.sh" "$S/boot.sh"; }                  # the start script is this version's
 auto() {                                          # the job that turns it on at every start
   mkdir -p "$S" "$(dirname "$LD")" && cp -X "$A/boot.sh" "$S/boot.sh" && echo 0 >"$S/tries" || return 1
   cat >"$LD" <<'P'
@@ -63,10 +64,10 @@ swap() {                                          # puts the three kexts from fo
   sync
 }
 case "${1:-}" in
-  state) if ! ours; then echo off; elif ! current; then echo old; elif [ -f "$LD" ]; then echo auto; else echo on; fi; exit 0;;
+  state) if ! ours; then echo off; elif ! current || ! same; then echo old; elif [ -f "$LD" ]; then echo auto; else echo on; fi; exit 0;;
   report)
     F=${2:?}; { date; sw_vers; sysctl -n kern.bootargs; echo "debug.xefb_hdmi: $(sysctl -n debug.xefb_hdmi 2>&1)"
-      echo "== at start"; ls -la "$LD" 2>&1; tail -40 "$S/boot.log" 2>&1; cat "$S/tries" 2>&1
+      echo "== at start"; ls -la "$LD" 2>&1; sysctl kern.boottime; ps -o lstart=,etime=,user= -p "$(pgrep -x WindowServer | head -1)"; tail -40 "$S/boot.log" 2>&1; cat "$S/tries" 2>&1
       echo "== port"; ioreg -lw0 -r -c XeGfxIntelHDMIFramebuffer -d1 | grep -E '"(XeHDMI|IOFB|IOPower|NVRM|AAPL|IOAccel)|XeGfxIntelHDMI' | cut -c1-900
       echo "== panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep -E '"XeFB' | cut -c1-400
       echo "== displays"; ioreg -lw0 -r -c IODisplayConnect | grep -E '\+-o|DisplayProductID|DisplayVendorID' | cut -c1-200; system_profiler SPDisplaysDataType 2>/dev/null
@@ -98,6 +99,7 @@ case "${1:-}" in
   on)
     (cd "$A" && shasum -a 256 -c SHA256SUMS --quiet >/dev/null 2>&1) || stop "A file of this app is damaged. Download it again. Nothing was changed."
     [ "$(cat "$B/VERSAO" 2>/dev/null)" = v0.3.0 ] || stop "This is for XeGfx 0.3.0. Nothing was changed."
+    if ours && current && ! same; then auto || stop "That did not work."; sync; echo "Updated. Restart your Mac now. After that, just plug in the cable."; exit 0; fi
     if ours && current; then stop "It is already installed."; fi
     if ours; then                                 # an earlier version of this: the drivers from before it stay the ones to go back to
       [ -d "$S/before/XeGfxIntelFB.kext" ] && [ -f "$S/before.kc" ] || stop "The drivers from before the first HDMI version are missing. Nothing was changed."

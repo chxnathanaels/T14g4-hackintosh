@@ -5,22 +5,27 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 D=/Library/XeGfx-G15/hdmi; L=$D/boot.log
 say() { echo "$(date '+%F %T') $*" >>"$L"; }
 st() { sysctl -n debug.xefb_hdmi 2>/dev/null; }
+age() { ps -o etime= -p "$(pgrep -x WindowServer | head -1)" 2>/dev/null | awk '{n=split($1,a,/[-:]/); s=0; for(i=1;i<=n;i++) s=s*60+a[i]; print s}'; }   # seconds WindowServer has run
 [ ! -f "$L" ] || [ "$(stat -f %z "$L")" -lt 60000 ] || mv "$L" "$L.old"
-[ -n "$(st)" ] || { say "the HDMI driver is not running this time"; exit 0; }
 n=$(cat "$D/tries" 2>/dev/null); case "$n" in 0|1|2) ;; *) n=0;; esac
 [ "$n" -lt 2 ] || { say "off: the last two starts with it did not last two minutes"; exit 0; }
-echo $((n + 1)) >"$D/tries"; sync; sleep 0.3
-sysctl debug.xefb_hdmi=1 >/dev/null 2>&1; say "made, state $(st), try $((n + 1))"
-# WindowServer opens the screens there are when it starts. If it was faster, it starts once more, but only while the login
-# window is all there is
+# launchd starts this before the graphics drivers are there: wait for them, up to two minutes
+w=0; while [ -z "$(st)" ]; do w=$((w + 1)); [ "$w" -lt 1200 ] || { say "the HDMI driver is not running this time"; exit 0; }; sleep 0.1; done
+r=0; until ioreg -rc XeGfxIntelFramebuffer -d1 -w0 2>/dev/null | grep -q 'class XeGfxIntelFramebuffer.*, registered'; do r=$((r + 1)); [ "$r" -lt 50 ] || break; sleep 0.1; done
+[ "$(st)" = 0 ] || { say "already made, state $(st)"; exit 0; }
+echo $((n + 1)) >"$D/tries"; sync
+lim=16; ! pgrep -x WindowServer >/dev/null || lim=8
+sysctl debug.xefb_hdmi=1 >/dev/null 2>&1; say "made, state $(st), try $((n + 1)), waited $w+$r, WindowServer $([ $lim = 8 ] && echo "was up for $(age) s" || echo "not up yet")"
+# WindowServer opens the screens there are when it starts. If it was faster, it starts once more, but only while nothing can
+# be lost: at the login window, or within its first 20 seconds
 up=0
-for i in $(seq 1 120); do
-  s=$(st); [ "$s" -lt 2 ] || break
+for i in $(seq 1 240); do
+  s=$(st); [ "${s:-0}" -lt 2 ] || break
   if pgrep -x WindowServer >/dev/null; then up=$((up + 1)); fi
-  if [ "$up" = 16 ]; then
-    u=$(stat -f %Su /dev/console)
-    if [ "$u" = root ]; then say "WindowServer was faster: once more, at the login window"; killall -9 WindowServer; else say "WindowServer was faster and $u is logged in: HDMI has to wait for the next start"; break; fi
+  if [ "$up" = "$lim" ]; then
+    u=$(stat -f %Su /dev/console); a=$(age)
+    if [ "$u" = root ] || [ "${a:-99}" -lt 20 ]; then say "WindowServer was faster ($u, $a s): once more"; killall -9 WindowServer; else say "WindowServer was faster and $u is logged in: HDMI has to wait for the next start"; break; fi
   fi
-  sleep 0.5
+  sleep 0.25
 done
 say "state $(st)"; sleep 120; echo 0 >"$D/tries"; sync; say "still up after two minutes, state $(st)"
