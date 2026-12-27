@@ -2376,7 +2376,7 @@ index 0000000..9369199
 +#endif
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi_fb.h b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 new file mode 100644
-index 0000000..48bf922
+index 0000000..fa3b161
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 @@ -0,0 +1,480 @@
@@ -2801,7 +2801,7 @@ index 0000000..48bf922
 +        return IOFramebuffer::setAttribute(attr, v);
 +    }
 +    IOReturn getAttribute(IOSelect attr, uintptr_t *v) override {
-+        if (attr == kIOHardwareCursorAttribute) { if (v) *v = fCur ? kIOFBHWCursorSupported : 0; return kIOReturnSuccess; }
++        if (attr == kIOHardwareCursorAttribute) { if (v) *v = fCur ? 1 : 0; return kIOReturnSuccess; }
 +        return IOFramebuffer::getAttribute(attr, v);
 +    }
 +    IOReturn setPowerState(unsigned long ord, IOService *dev) override {
@@ -2860,47 +2860,3 @@ index 0000000..48bf922
 +XeGfxIntelHDMIFramebuffer *XeGfxIntelHDMIFramebuffer::gHdmi;
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main, IOService *pci) { XeGfxIntelHDMIFramebuffer::create(main, pci); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }
-diff --git a/translator/wrapper/src/lib.rs b/translator/wrapper/src/lib.rs
-index 88369dc..4de79da 100644
---- a/translator/wrapper/src/lib.rs
-+++ b/translator/wrapper/src/lib.rs
-@@ -272,6 +272,17 @@ fn translate_with_pointer_retry(
-                 })
-                 .map_err(|e2| format!("{e}; retry {how}: {e2}"))
-         }
-+        // A buffer whose pointer a helper reads back from a local object (Blender's `this->uniform_buf`, in a fragment main
-+        // that Metal left as a call) shows the entry no use of its own, so its layout is guessed from the reads and the
-+        // member path lands in the wrong type. Inlined, the declared struct is on the access itself. Blender 4.5 crashed on
-+        // this refusal in its selection outline.
-+        Err(e) if e.contains("violates its pointer-pointee and value-type contract")
-+            || e.contains("violates its access-chain contract") =>
-+        {
-+            let Some(inlined) = metal2vulkan::inline_and_forward_object_fields(ll) else { return Err(e) };
-+            dump_retry_ll(&inlined);
-+            translate(&inlined).map_err(|retry| format!("{e}; retry with helpers inlined and object fields forwarded: {retry}"))
-+        }
-         Err(e) => Err(e),
-     }
- }
-@@ -1459,3 +1470,21 @@ mod ffi_guard_tests {
-         }
-     }
- }
-+
-+#[cfg(test)]
-+mod buffer_through_object_field_tests {
-+    use super::*;
-+
-+    const LL: &str = include_str!("../tests/fixtures/buffer_through_object_field.ll");
-+
-+    #[test]
-+    fn a_buffer_read_through_an_object_field_keeps_its_declared_layout() {
-+        let refused = translate_one_as_written(LL, Stage::Fragment).expect_err("as written its layout is guessed");
-+        assert!(refused.contains("violates its pointer-pointee and value-type contract"), "{refused}");
-+        let spv = translate_one(LL, Stage::Fragment).unwrap_or_else(|e| panic!("the retry must translate: {e}"));
-+        let asm = metal2vulkan::disassemble(&spv).expect("disassemble");
-+        // size_viewport_inv sits after four colours, four floats and one float2
-+        assert!(asm.lines().any(|l| l.starts_with("OpMemberDecorate") && l.trim_end().ends_with("3 Offset 88")), "{asm}");
-+        assert!(!asm.contains("OpTypeRuntimeArray"), "the declared struct, not an array of the first read's type:\n{asm}");
-+    }
-+}
