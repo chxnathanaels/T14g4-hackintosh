@@ -17,8 +17,7 @@ jobs:
             -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX -liconv 2> ../err-$1 || { grep -A3 "error:" ../err-$1 | head -40; exit 5; }); codesign -f -s - plug-$1; }
           b old; b new
           S=XeGfx-0.3.0/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe; for f in $S plug-old plug-new; do echo "== $f"; ls -la $f; size -m $f | grep -E "__text|__cstring|__const|total 0" | head -6; done
-          for f in $S plug-old plug-new; do nm $f | awk '{print $NF}' | sort > n-$(basename $f); otool -tV -arch x86_64 $f | grep -E "^_?[-+A-Za-z_]" | wc -l; done; diff n-NVMTLDriverXe n-plug-old | head -20; echo "symbols vs new:"; diff n-plug-old n-plug-new
-          for f in $S plug-old plug-new; do otool -L $f | tail -n +2 > l-$(basename $f); done; diff l-NVMTLDriverXe l-plug-old && echo "same libraries"
+          clang -O2 -w $W/fix/check.c -o chk; ./chk same $S plug-old && echo "the released code, byte for byte"
           python3 $W/fix/fsize.py $S plug-old | head -30; python3 $W/fix/fsize.py plug-old plug-new | head -30
       - name: package the app and try it on a copy
         run: |
