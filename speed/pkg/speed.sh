@@ -43,7 +43,6 @@ case "${1:-}" in
   on)
     (cd "$A" && shasum -a 256 -c SHA256SUMS --quiet) || stop "a file in this folder is damaged. Unzip the download again. Nothing was changed."
     [ "$(cat "$B/VERSAO" 2>/dev/null)" = v0.3.0 ] || stop "this is for XeGfx 0.3.0, installed is '$(cat "$B/VERSAO" 2>/dev/null)'. Nothing was changed."
-    sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -q AVX2 || stop "this is built for processors with AVX2. Nothing was changed."
     livenow
     echo "Measuring how it is now..."; was=$(start_ms); mkdir -p "$S" || stop "could not make $S. Nothing was changed."
     if mine "$D/$N"; then echo "The new translator is already in."

@@ -13,9 +13,6 @@ tool-search = ["metal2vulkan/tool-search"]
 # The export guard (guarded! in src/lib.rs) relies on unwinding; panic = "abort" would turn it into nothing.
 [profile.release]
 panic = "unwind"
-# one unit and whole-program optimisation: the passes are many small functions called across two crates
-lto = "fat"
-codegen-units = 1
 
 [dependencies]
 metal2vulkan = { path = "../translator", features = ["serde"] }
