@@ -18,11 +18,12 @@ lim=16; ! pgrep -x WindowServer >/dev/null || lim=8
 sysctl debug.xefb_hdmi=1 >/dev/null 2>&1; say "made, state $(st), try $((n + 1)), waited $w+$r, WindowServer $([ $lim = 8 ] && echo "was up for $(age) s" || echo "not up yet")"
 # WindowServer opens the screens there are when it starts. If it was faster, it starts once more, but only while nothing can
 # be lost: at the login window, or within its first 20 seconds
-up=0
+up=0; done1=
 for i in $(seq 1 240); do
   s=$(st); [ "${s:-0}" -lt 2 ] || break
   if pgrep -x WindowServer >/dev/null; then up=$((up + 1)); fi
-  if [ "$up" = "$lim" ]; then
+  if [ -z "$done1" ] && [ "$up" -ge "$lim" ]; then
+    done1=1                                       # never a second time
     u=$(stat -f %Su /dev/console); a=$(age)
     if [ "$u" = root ] || [ "${a:-99}" -lt 20 ]; then say "WindowServer was faster ($u, $a s): once more"; killall -9 WindowServer; else say "WindowServer was faster and $u is logged in: HDMI has to wait for the next start"; break; fi
   fi
