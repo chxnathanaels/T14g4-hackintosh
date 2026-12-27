@@ -277,7 +277,7 @@ index ea32348..4dc0e22 100644
      for (unsigned i = n; i < kAgdcMaxFB; i++) if (tab[i]) {
          hole++; SCANLOG("slot %u (id %#llx) sits beyond a hole at slot %u: left out", i, (unsigned long long)tab[i]->getRegistryEntryID(), n);
 diff --git a/kexts/XeGfxAccel/accel/nvrm-accel.cpp b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
-index 5b7a5b9..35de7d2 100644
+index 5b7a5b9..364ac1a 100644
 --- a/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 +++ b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 @@ -565,6 +565,7 @@ public:
@@ -446,7 +446,7 @@ index 5b7a5b9..35de7d2 100644
  static unsigned long long gXeFlipTick;
  static unsigned gXeFlipLogs;
  #define nvXeFlipLog(...) do { if (gXeFlipLogs < 32) { gXeFlipLogs++; ALOG(__VA_ARGS__); } } while (0)
-@@ -2392,44 +2418,62 @@ static bool nvXeFlipLive(IOService *fb)
+@@ -2392,44 +2418,68 @@ static bool nvXeFlipLive(IOService *fb)
      if (sym) sym->release();
      return live != 0;
  }
@@ -480,10 +480,16 @@ index 5b7a5b9..35de7d2 100644
 +    }
 +    if (!gIopXeFlip && !sc->onPlane) for (int i = 0; i < 8; i++) nvXeFlipDrop(sc, i);
 +}
-+// XeGfx has 12 places in the GGTT for frames (XG_SCANOUT_MAX). The panel alone may keep 8; with the HDMI port there, whose
-+// picture and cursor take 2 for good, each screen keeps 4: WindowServer goes round three surfaces. What is over goes as
++// XeGfx has 12 places in the GGTT for frames (XG_SCANOUT_MAX). The panel alone keeps its 8 as ever. From the
++// first display on the HDMI port on (its timing is published before anybody hears of it), whose picture and cursor take 2
++// for good, next to the panel's cursor, each screen keeps 4: WindowServer goes round three surfaces. What is over goes as
 +// soon as the plane does not read it.
-+static int nvXeFlipRoom(void) { NVAccel *a = NVAccel::gAccel; return a && a->fFBs[3] ? 4 : 8; }
++static int nvXeFlipRoom(void)
++{
++    static volatile bool shared; NVAccel *a = NVAccel::gAccel;
++    if (!shared) if (IOService *h = a ? a->fFBs[3] : nullptr) if (OSObject *t = h->copyProperty("NVRMTiming")) { t->release(); shared = true; }
++    return shared ? 4 : 8;
++}
 +static void nvXeFlipShrink(NVXeScreen *sc)
 +{
 +    int n = 0; const int room = nvXeFlipRoom();
@@ -527,7 +533,7 @@ index 5b7a5b9..35de7d2 100644
      const unsigned id = (unsigned)s->getSurfaceID();
      IOMemoryDescriptor *md = s->getMemoryDescriptor();
      const unsigned n = (unsigned)(((uint64_t)h * pitch + 4095) >> 12);
-@@ -2457,16 +2501,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
+@@ -2457,16 +2507,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
          return -1;
      }
      md->retain(); ((OSObject *)s)->retain();
@@ -548,7 +554,7 @@ index 5b7a5b9..35de7d2 100644
      NVAccel *a = NVAccel::gAccel;
      if (!gIopXeFlip || __atomic_load_n(&gXeFlipTestState, __ATOMIC_ACQUIRE) || !a) return 2;
      if (s->getPixelFormat() != 0x42475241u || (pitch & 63)) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
-@@ -2475,31 +2519,32 @@ static int nvXeFlipFrame(void)
+@@ -2475,31 +2525,32 @@ static int nvXeFlipFrame(void)
      q.version = NVRM_VRAM_ABI_VERSION;
      if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || w != q.width || h != q.height) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
      if (!nvXeSwapWaitGpu(s)) return 1;
@@ -589,7 +595,7 @@ index 5b7a5b9..35de7d2 100644
      const SInt64 n = OSAddAtomic64(1, &gCntXeFlipOk);
      if (n < 3 || n == 600) ALOG("iop: xe flip #%lld: surface %u on the panel in %d us%s", (long long)n + 1, (unsigned)s->getSurfaceID(), gXeFlipUs, live ? "" : " (not live yet)");
      return 0;
-@@ -2562,24 +2607,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
+@@ -2562,24 +2613,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
      if (logs < 12) { logs++; ALOG("iop: colour bits %#x: linearization %u, gamma %u (first %08x last %08x), matrix %08x %08x %08x / %08x %08x %08x / %08x %08x %08x + %08x %08x %08x -> 0x%x", d,
          c->preN, c->postN, c->postN ? c->post[0][1] : 0, c->postN ? c->post[c->postN - 1][1] : 0, c->m[0], c->m[1], c->m[2], c->m[4], c->m[5], c->m[6], c->m[8], c->m[9], c->m[10], c->m[3], c->m[7], c->m[11], (unsigned)r); }
  }
@@ -625,7 +631,7 @@ index 5b7a5b9..35de7d2 100644
      IOLockUnlock(gXeSwapLock);
      _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(pipe, nullptr);
      ((OSObject *)s)->release(); fb->release(); pipe->release();
-@@ -2588,14 +2634,15 @@ static void nvXeSwapRun(void *, void *)
+@@ -2588,14 +2640,15 @@ static void nvXeSwapRun(void *, void *)
  // and performTransaction waits for the worker before it maps one.
  static bool nvXeSwapStart(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch, unsigned turn)
  {
@@ -648,7 +654,7 @@ index 5b7a5b9..35de7d2 100644
      return true;
  }
  #endif
-@@ -2633,12 +2680,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2633,12 +2686,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
      }
  
  #ifdef NMX_XEGFX
@@ -663,7 +669,7 @@ index 5b7a5b9..35de7d2 100644
  #else
      const bool worker = false;
  #endif
-@@ -2676,7 +2723,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2676,7 +2729,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
          if (!worker) {
              // a copied frame is read here, so its GPU work must be done first
  #ifdef NMX_XEGFX
@@ -672,7 +678,7 @@ index 5b7a5b9..35de7d2 100644
  #endif
              nvSurfWaitReady(s->getSurfaceID());
              if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
-@@ -2712,7 +2759,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2712,7 +2765,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
  
      nvAccelIopHome(fb, head);
  #ifdef NMX_XEGFX
@@ -2421,16 +2427,15 @@ index 0000000..9369199
 +#endif
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi_fb.h b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 new file mode 100644
-index 0000000..1c8def8
+index 0000000..7a456a7
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,471 @@
 +// The HDMI port as a second screen: an IOFramebuffer of its own on pipe B (the register work is in xifb_hdmi.h). Included
 +// by intelfb.cpp after XeGfxIntelFramebuffer, whose registers, power lock and memory latencies it uses.
 +//
-+// Nothing here runs at start: the screen is made when debug.xefb_hdmi is set to 1, and lasts until the next restart. A crash in
-+// it therefore never costs more than one restart. WindowServer opens framebuffers when it starts, so it may take a logout
-+// until it uses this one. A thread call looks at the plug once a second (the GPU's interrupt belongs to XeGfx) and tells
++// Nothing here runs by itself: the screen is made when debug.xefb_hdmi is set to 1 (hdmi/boot.sh does, counting starts on the
++// disk first), and lasts until the next restart. WindowServer opens framebuffers only when it starts. A thread call looks at the plug once a second (the GPU's interrupt belongs to XeGfx) and tells
 +// IOGraphics when a display came or went. Frames arrive as on the built-in panel: XeGfxAccel maps WindowServer's surface in the
 +// GGTT and asks for a flip, or copies into the memory below.
 +#pragma once

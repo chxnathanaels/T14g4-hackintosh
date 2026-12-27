@@ -11,8 +11,11 @@ n=$(cat "$D/tries" 2>/dev/null); case "$n" in 0|1|2) ;; *) n=0;; esac
 [ "$n" -lt 2 ] || { say "off: the last two starts with it did not last two minutes"; exit 0; }
 # launchd starts this before the graphics drivers are there: wait for them, up to two minutes
 w=0; while [ -z "$(st)" ]; do w=$((w + 1)); [ "$w" -lt 1200 ] || { say "the HDMI driver is not running this time"; exit 0; }; sleep 0.1; done
-r=0; until ioreg -rc XeGfxIntelFramebuffer -d1 -w0 2>/dev/null | grep -q 'class XeGfxIntelFramebuffer.*, registered'; do r=$((r + 1)); [ "$r" -lt 50 ] || break; sleep 0.1; done
+# and until the accelerator has seen the built-in screen, so that one stays the first
+ready() { local h; h=$(sysctl -n debug.xeaccel_heads_published 2>/dev/null); [ $((${h:-0} & 16)) != 0 ] && ioreg -rc XeGfxIntelFramebuffer -d1 -w0 2>/dev/null | grep -q 'class XeGfxIntelFramebuffer.*, registered'; }
+r=0; until ready; do r=$((r + 1)); [ "$r" -lt 600 ] || { say "the built-in screen never got ready: no HDMI this time"; exit 0; }; sleep 0.1; done
 [ "$(st)" = 0 ] || { say "already made, state $(st)"; exit 0; }
+trap 'echo 0 >"$D/tries"; sync; say "restarted or shut down normally, state $(st)"; exit 0' TERM   # launchd says so; a crash does not
 echo $((n + 1)) >"$D/tries"; sync
 lim=16; ! pgrep -x WindowServer >/dev/null || lim=8
 sysctl debug.xefb_hdmi=1 >/dev/null 2>&1; say "made, state $(st), try $((n + 1)), waited $w+$r, WindowServer $([ $lim = 8 ] && echo "was up for $(age) s" || echo "not up yet")"
@@ -29,4 +32,4 @@ for i in $(seq 1 240); do
   fi
   sleep 0.25
 done
-say "state $(st)"; sleep 120; echo 0 >"$D/tries"; sync; say "still up after two minutes, state $(st)"
+say "state $(st)"; sleep 120 & wait $!; echo 0 >"$D/tries"; sync; say "still up after two minutes, state $(st)"
