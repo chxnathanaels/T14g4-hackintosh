@@ -1,11 +1,10 @@
 #!/bin/bash
 # HDMI for XeGfx 0.3.0 on the ThinkPad T14 Gen 4: three of its kexts and the kernel collection they are in.
-#   hdmi.sh on       puts them in. The port stays off: starts are as before
-#   hdmi.sh test     restarts, with the port on for that one start. The start after it is a normal one again by itself
+#   hdmi.sh on       puts them in, with the port ready from the next start on
+#   hdmi.sh auto     the port at every start (again)      hdmi.sh manual   not any more
 #   hdmi.sh off      puts the ones from before back
-#   hdmi.sh state    on or off            hdmi.sh report   writes what the port says to a file
-# Nothing of this runs at start. The driver makes the port only when NVRAM holds a time that is at most 180 seconds old
-# (xifb_once.h); "test" writes it right before the restart, so it has run out by the next start whatever happens.
+#   hdmi.sh state    off, old, auto, manual or failed      hdmi.sh report   writes what the port says to a file
+# A start with the port that does not come through turns it off by itself for the next one: boot.sh.
 # Run as root by "XeGfx HDMI.app". It deletes nothing: old files are moved to a temporary folder, which macOS empties.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -16,15 +15,29 @@ KER=/System/Library/Kernels/kernel; KARG=(--allow-missing-kdk); [ ! -f "$KER" ] 
 KX="XeGfxIntelFB XeGfxAGDC XeGfxAccel"; LD=$R/Library/LaunchDaemons/local.t14.hdmi.plist
 stop() { echo "$*"; exit 1; }
 sum() { shasum -a 256 < "$1" 2>/dev/null; }
-NV=xegfx-hdmi-once
 nvget() { if [ -n "$R" ]; then sed -n "s/^$1=//p" "$R/nvram" 2>/dev/null; else nvram "$1" 2>/dev/null | awk '{ print $2 }'; fi; }
 nvset() { if [ -n "$R" ]; then { grep -v "^$1=" "$R/nvram" 2>/dev/null; echo "$1=$2"; } >"$R/nvram.n"; mv "$R/nvram.n" "$R/nvram"; else nvram "$1=$2" && nvram -s; fi; [ "$(nvget "$1")" = "$2" ]; }
-# what the driver said about the permission it found at this start
-said() { if [ -n "$R" ]; then cat "$R/said" 2>/dev/null; else ioreg -rc XeGfxIntelFramebuffer -d1 -w0 2>/dev/null | sed -n 's/.*"XeHDMIPermission" = "\(.*\)"/\1/p'; fi; }
-port() { if [ -n "$R" ]; then cat "$R/port" 2>/dev/null; else sysctl -n debug.xefb_hdmi 2>/dev/null; fi; }
 ours() { grep -q XeGfxIntelHDMIFramebuffer "$EXT/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB" 2>/dev/null; }
 current() { local k; for k in $KX; do cmp -s "$A/kexts/$k.kext/Contents/MacOS/$k" "$EXT/$k.kext/Contents/MacOS/$k" || return 1; done; }
-leftover() { local f; for f in "$LD" "$S/boot.sh" "$S/tries"; do [ ! -e "$f" ] || mv "$f" "$T/"; done; }   # the start script of earlier versions
+same() { cmp -s "$A/boot.sh" "$S/boot.sh"; }
+# nothing of an earlier start may count; "nvram -s" is safe here, XeGfx has confirmed this start (confirmed)
+flag() { nvset xegfx-hdmi-go 0 && nvset xegfx-hdmi-auto "$1"; }
+auto() {                                          # the job that says yes at every start
+  local f; mkdir -p "$S" "$(dirname "$LD")" || return 1
+  for f in pending failed tries checked; do [ ! -e "$S/$f" ] || mv "$S/$f" "$T/$f.$RANDOM" || return 1; done
+  cp -X "$A/boot.sh" "$S/boot.sh" && cat >"$LD" <<'P' || return 1
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.t14.hdmi</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>/Library/XeGfx-G15/hdmi/boot.sh</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+P
+  chown root:wheel "$LD" "$S/boot.sh"; chmod 644 "$LD"; chmod 755 "$S/boot.sh"; plutil -lint -s "$LD" && flag 1
+}
+manual() { flag 0; [ ! -f "$LD" ] || mv "$LD" "$T/"; }
 list() { kmutil inspect -a x86_64 -A "$1" 2>/dev/null | awk -F'\t' '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ {print $1}' | sort -u; }
 # kexts of the collection that live outside /Library/Extensions: kmutil only reads the folder it is given
 outside() { kmutil inspect -a x86_64 -A "$KC" 2>/dev/null | awk -F'\t' -v e="$EXT/" '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ && $3 ~ /^\// && index($3, e) != 1 {print $3}' | sort -u; }
@@ -55,11 +68,11 @@ swap() {                                          # puts the three kexts from fo
   sync
 }
 case "${1:-}" in
-  state) if ! ours; then echo off; elif ! current || [ -e "$LD" ]; then echo old; else echo on; fi; exit 0;;
+  state) if ! ours; then echo off; elif ! current; then echo old; elif [ -e "$S/failed" ]; then echo failed; elif [ ! -f "$LD" ]; then echo manual; elif same; then echo auto; else echo old; fi; exit 0;;
   report)
     F=${2:?}; { date; sw_vers; sysctl -n kern.bootargs; echo "debug.xefb_hdmi: $(sysctl -n debug.xefb_hdmi 2>&1)"
-      echo "== at start"; echo "permission: $(said) | NVRAM: $(nvget $NV)"; sysctl kern.boottime; ps -o lstart=,etime=,user= -p "$(pgrep -x WindowServer | head -1)"; ioreg -rc XeGfxBoot -d1 -w0 | grep Times
-      nvram -p | grep -E 'xegfx|xeintelfb'; ls -la "$LD" "$S" 2>&1; tail -20 "$S/test.log" 2>&1
+      echo "== at start"; ioreg -rc XeGfxIntelFramebuffer -d1 -w0 | grep XeHDMIAtStart; sysctl kern.boottime; ps -o lstart=,etime=,user= -p "$(pgrep -x WindowServer | head -1)"; ioreg -rc XeGfxBoot -d1 -w0 | grep Times
+      nvram -p | grep -E 'xegfx|xeintelfb'; ls -la "$LD" "$S" 2>&1; tail -40 "$S/boot.log" 2>&1
       echo "== port"; ioreg -lw0 -r -c XeGfxIntelHDMIFramebuffer -d1 | grep -E '"(XeHDMI|IOFB|IOPower|NVRM|AAPL|IOAccel)|XeGfxIntelHDMI' | cut -c1-900
       echo "== panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep -E '"XeFB' | cut -c1-400
       echo "== displays"; ioreg -lw0 -r -c IODisplayConnect | grep -E '\+-o|DisplayProductID|DisplayVendorID' | cut -c1-200; system_profiler SPDisplaysDataType 2>/dev/null
@@ -74,7 +87,7 @@ esac
 [ "$(id -u)" = 0 ] || stop "This needs your password."
 if [ "${1:-}" = start ]; then
   ours || stop "It is not installed yet."
-  s=$(port); [ -n "$s" ] || stop "The new driver is not running yet. Restart your Mac first."
+  s=$(sysctl -n debug.xefb_hdmi 2>/dev/null) || stop "The new driver is not running yet. Restart your Mac first."
   if [ "$s" = 0 ]; then
     [ "$(( $(date +%s) - $(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/') ))" -ge 300 ] || stop "Wait until your Mac has been on for 5 minutes, then try again."
     sync; sysctl debug.xefb_hdmi=1 >/dev/null 2>&1 || stop "The port did not start. Make a report, then send it."
@@ -93,7 +106,8 @@ case "${1:-}" in
   on)
     (cd "$A" && shasum -a 256 -c SHA256SUMS --quiet >/dev/null 2>&1) || stop "A file of this app is damaged. Download it again. Nothing was changed."
     [ "$(cat "$B/VERSAO" 2>/dev/null)" = v0.3.0 ] || stop "This is for XeGfx 0.3.0. Nothing was changed."
-    if ours && current && [ ! -e "$LD" ]; then stop "It is already installed."; fi
+    if ours && current && same && [ -f "$LD" ] && [ ! -e "$S/failed" ]; then stop "It is already installed."; fi
+    confirmed || stop "XeGfx has not confirmed this start yet. Try again in a few minutes. Nothing was changed."
     if ours; then                                 # an earlier version of this: the drivers from before it stay the ones to go back to
       [ -d "$S/before/XeGfxIntelFB.kext" ] && [ -f "$S/before.kc" ] || stop "The drivers from before the first HDMI version are missing. Nothing was changed."
       current || swap "$A/kexts" || stop "Not updated, everything is as it was."
@@ -104,27 +118,16 @@ case "${1:-}" in
       [ ! -e "$S/before" ] || mv "$S/before" "$T/before.old"; mv "$T/keep" "$S/before"
       cp -p "$T/before.kc" "$S/before.kc"
     fi
-    leftover; [ ! -e "$S/checked" ] || mv "$S/checked" "$T/"
-    # a permission that ran out long ago: at the next start the driver has to refuse it. "test" wants to see that first
-    nvset $NV $(($(date +%s) - 3600)) || stop "Installed, but NVRAM did not take the check value. Do not run the test. Make a report."
-    sync; confirmed; echo "Installed, with HDMI off. Restart your Mac now, as usual. Then open this app again for the test.";;
-  test)
-    ours && current && [ ! -e "$LD" ] || stop "Install this version first."
-    p=$(port); [ -n "$p" ] || stop "The new driver is not running yet. Restart your Mac first."
-    [ "$p" = 0 ] || stop "HDMI is on already."
-    case "$(said)" in "too late"*) echo "$(date '+%F %T') an old permission was refused: $(said)" >>"$S/test.log"; touch "$S/checked";; esac
-    if [ ! -e "$S/checked" ]; then
-      nvset $NV $(($(date +%s) - 3600)) || stop "NVRAM did not take the check value. Nothing was started."
-      sync; stop "One more normal restart is needed first: it checks the way back. Then open this app again."
-    fi
-    confirmed || stop "XeGfx has not confirmed this start yet. Try again in a few minutes. Nothing was started."
-    n=$(date +%s); echo "$(date '+%F %T') test start asked for ($n)" >>"$S/test.log"; sync
-    nvset $NV "$n" || { nvset $NV 0; stop "NVRAM did not take it. Nothing was started."; }
-    sync; echo "Restarting with HDMI on, for one start."; [ -n "$R" ] || shutdown -r now;;
+    auto || { manual; stop "Installed, but HDMI could not be turned on for every start. It stays off."; }
+    sync; echo "Installed. Restart your Mac now. After that, just plug in the cable.";;
   off)
     ours || stop "There is nothing to undo."
     [ -d "$S/before/XeGfxIntelFB.kext" ] || stop "The old files are not there any more. Nothing was changed."
-    nvset $NV 0; leftover; swap "$S/before" || stop "The old files could not be put back, everything is as it was."
-    mv "$S/before" "$T/before.used"; confirmed; echo "The version from before is back. Restart your Mac now.";;
-  *) stop "on, test, off, start, state or report";;
+    confirmed; manual; swap "$S/before" || stop "The old files could not be put back. HDMI is off from the next start on."
+    mv "$S/before" "$T/before.used"; for f in pending failed boot.sh; do [ ! -e "$S/$f" ] || mv "$S/$f" "$T/"; done
+    echo "The version from before is back. Restart your Mac now.";;
+  auto) ours && current || stop "Install this version first."; confirmed || stop "XeGfx has not confirmed this start yet. Try again in a few minutes."
+    auto || { manual; stop "That did not work. HDMI stays off."; }; sync; echo "HDMI is ready from the next start on.";;
+  manual) confirmed || stop "XeGfx has not confirmed this start yet. Try again in a few minutes."; manual; sync; echo "HDMI is off from the next start on.";;
+  *) stop "on, auto, manual, off, start, state or report";;
 esac

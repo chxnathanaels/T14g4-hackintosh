@@ -17,7 +17,7 @@ jobs:
           git -C xg apply --whitespace=nowarn $GITHUB_WORKSPACE/hdmi/xegfx-0.3.0-t14-hdmi.patch; git -C xg diff --stat
       - name: the register sequences against the model
         run: |
-          set -e; cd $RUNNER_TEMP/xg; for t in hdmi once arm d13 guarda; do echo "== $t"; clang++ -std=c++17 -O1 -Wno-parentheses -fsanitize=address,undefined g15/teste_$t.cpp -o /tmp/t_$t; /tmp/t_$t > /tmp/$t.txt || { cat /tmp/$t.txt; exit 1; }; tail -12 /tmp/$t.txt; done
+          set -e; cd $RUNNER_TEMP/xg; for t in hdmi go arm d13 guarda; do echo "== $t"; clang++ -std=c++17 -O1 -Wno-parentheses -fsanitize=address,undefined g15/teste_$t.cpp -o /tmp/t_$t; /tmp/t_$t > /tmp/$t.txt || { cat /tmp/$t.txt; exit 1; }; tail -12 /tmp/$t.txt; done; bash $GITHUB_WORKSPACE/hdmi/test/run.sh $PWD/kexts/XeGfxIntelFB
       - name: build, the release's source first
         run: |
           set -e; cd $RUNNER_TEMP; export SDKROOT=$(xcrun --show-sdk-path) OGKM=$PWD/ogkm; echo $SDKROOT
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE; mkdir -p H/kexts
           for k in XeGfxAccel XeGfxAGDC XeGfxIntelFB; do ditto "$(dirname $(dirname $(dirname $(find out-xg -path "*$k.kext/Contents/MacOS/$k"))))" H/kexts/$k.kext; xattr -cr H/kexts/$k.kext; codesign -f -s - H/kexts/$k.kext; codesign --verify --strict H/kexts/$k.kext; done
-          cp $W/hdmi/hdmi.sh H/; chmod 755 H/*.sh; (cd H; find hdmi.sh kexts -type f | sort | xargs shasum -a 256 > SHA256SUMS)
+          cp $W/hdmi/hdmi.sh $W/hdmi/boot.sh H/; chmod 755 H/*.sh; (cd H; find hdmi.sh boot.sh kexts -type f | sort | xargs shasum -a 256 > SHA256SUMS)
           osacompile -o "XeGfx HDMI.app" $W/hdmi/app.applescript; ditto H "XeGfx HDMI.app/Contents/Resources/hdmi"; xattr -cr "XeGfx HDMI.app"; codesign -f -s - "XeGfx HDMI.app"; codesign --verify --strict "XeGfx HDMI.app"
           ditto -c -k --keepParent "XeGfx HDMI.app" XeGfx-HDMI.zip; ls -la XeGfx-HDMI.zip
           # a Mac with XeGfx 0.3.0 on it: its kexts, and a collection made of them
@@ -41,15 +41,13 @@ jobs:
           sudo kmutil create -n aux --volume-root / --allow-missing-kdk $KE -B /System/Library/KernelCollections/BootKernelExtensions.kc -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository $E -A $KC -z; ls -la $KC
           s() { sudo T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" "$@"; }; h() { find $E -type f | sort | sudo xargs shasum -a 256 | shasum; }
           die() { echo "FAILED: $*"; exit 1; }; is() { [ "$(s state)" = "$1" ] || die "state $(s state), not $1"; }; no() { if s "$@"; then die "$* went through"; fi; }
-          nv() { sudo sed -n 's/^xegfx-hdmi-once=//p' $T_ROOT/nvram; }; old() { echo $(( $(date +%s) - $(nv) )); }; put() { echo "$2" | sudo tee $T_ROOT/$1 >/dev/null; }
-          git -C $W fetch -q origin xegfx-hdmi-out; git -C $W show FETCH_HEAD:send/XeGfx-HDMI.zip > old.zip
-          sudo cp $KC /tmp/k0; H0=$(h); is off; no off; no test; s on; is on; no on; [ "$(old)" -ge 3600 ] || die "the check value is not old"
-          kmutil inspect -a x86_64 -A $KC | grep -i xegfx; sudo cmp $T_ROOT/Library/XeGfx-G15/hdmi/before.kc /tmp/k0; sudo nm $E/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB | grep -c HDMI
-          [ ! -e $T_ROOT/Library/LaunchDaemons/local.t14.hdmi.plist ] || die "something runs at start"; echo "T install ok"
-          no test; put port 0; no test; [ "$(old)" -ge 3600 ] || die "a permission without the check"; put said "too late, 3700 s old, limit 180"; put port 2; no test; put port 0
-          echo "xegfx-boot-starts=%01" | sudo tee -a $T_ROOT/nvram; if sudo T_WAIT=1 T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" test; then die "test on an unconfirmed start"; fi; [ "$(old)" -ge 3600 ] || die "a permission on an unconfirmed start"
-          sudo sed -i '' 's/^xegfx-boot-starts=.*/xegfx-boot-starts=%00/' $T_ROOT/nvram; s test; [ "$(old)" -lt 20 ] || die "no fresh permission"; echo "T test start ok"
-          s off; is off; [ "$(nv)" = 0 ] || die "off leaves a permission"; [ "$(h)" = "$H0" ] || die "off is not the old state"
-          mkdir o; unzip -q old.zip -d o; sudo T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/o/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" on; is old; [ -e $T_ROOT/Library/LaunchDaemons/local.t14.hdmi.plist ]; s on; is on; [ ! -e $T_ROOT/Library/LaunchDaemons/local.t14.hdmi.plist ] && [ ! -e $T_ROOT/Library/XeGfx-G15/hdmi/boot.sh ] || die "the old start script is still there"
-          s off; [ "$(h)" = "$H0" ] || die "undo after an update"; echo "T update ok"; echo v9 > $T_ROOT/Library/XeGfx-G15/VERSAO; no on; [ "$(h)" = "$H0" ]; s report /tmp/rep.txt; head -c 900 /tmp/rep.txt; echo "T app ok"
+          nv() { sudo sed -n "s/^xegfx-hdmi-$1=//p" $T_ROOT/nvram; }; flags() { [ "$(nv auto)" = "$1" ] && [ "$(nv go)" = 0 ] || die "NVRAM auto $(nv auto) go $(nv go)"; }
+          X=$T_ROOT/Library/XeGfx-G15/hdmi; LD=$T_ROOT/Library/LaunchDaemons/local.t14.hdmi.plist; early() { if sudo T_WAIT=1 T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" "$1"; then die "$1 on an unconfirmed start"; fi; }; starts() { echo "xegfx-boot-starts=$1" | sudo tee $T_ROOT/nvram >/dev/null; }
+          git -C $W fetch -q origin xegfx-hdmi-out; git -C $W show FETCH_HEAD:send/XeGfx-HDMI.zip > old.zip; git -C $W show a5c912de8e576d3f29a4532f91c084a85925c0c3:send/XeGfx-HDMI.zip > old2.zip || git -C $W fetch -q origin xegfx-hdmi2-out && git -C $W show origin/xegfx-hdmi2-out:send/XeGfx-HDMI.zip > old2.zip
+          sudo cp $KC /tmp/k0; H0=$(h); is off; no off; no auto; starts %01; early on; is off; [ "$(h)" = "$H0" ] || die "changed on an unconfirmed start"; starts %00
+          s on; is auto; no on; flags 1; plutil -lint $LD; [ "$(sudo stat -f '%Su:%Sg %Lp' $LD)" = "root:wheel 644" ] || die "job owner"; sudo bash -n $X/boot.sh; kmutil inspect -a x86_64 -A $KC | grep -i xegfx; sudo cmp $X/before.kc /tmp/k0; echo "T install ok"
+          s manual; is manual; flags 0; [ ! -e $LD ]; s auto; is auto; flags 1; sudo touch $X/failed; is failed; s auto; is auto; [ ! -e $X/failed ]; sudo touch $X/pending; s manual; s auto; [ ! -e $X/pending ]; echo "#" | sudo tee -a $X/boot.sh >/dev/null; is old; s on; is auto; echo "T switch ok"
+          s off; is off; flags 0; [ ! -e $LD ] && [ ! -e $X/boot.sh ] || die "left behind"; [ "$(h)" = "$H0" ] || die "off is not the old state"
+          for z in old old2; do rm -rf o; mkdir o; unzip -q $z.zip -d o; sudo T_ROOT=$T_ROOT /bin/bash "$RUNNER_TEMP/o/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" on; echo "$z: $(s state)"; [ "$(s state)" != off ]; s on; is auto; flags 1; s off; is off; [ "$(h)" = "$H0" ] || die "undo after $z"; done
+          echo "T update ok"; echo v9 | sudo tee $T_ROOT/Library/XeGfx-G15/VERSAO; no on; [ "$(h)" = "$H0" ]; s report /tmp/rep.txt; head -c 900 /tmp/rep.txt; echo "T app ok"
           cd $W; mkdir send; cp $RUNNER_TEMP/XeGfx-HDMI.zip send/; git config user.name build; git config user.email build@users.noreply.github.com; git checkout -q --orphan xegfx-hdmi2-out; git rm -rq --cached .; git add -f send; git commit -q -m "XeGfx HDMI app, built from branch xegfx-hdmi2 [skip ci]"; git push -q -f origin HEAD:refs/heads/xegfx-hdmi2-out

@@ -230,6 +230,32 @@ index 0000000..acd34fc
 +    { Gpu g = t14(); xifbD13PsrLatency(g, false); const bool c = !(g.r[0x46430] >> 23 & 1); xifbD13PsrLatency(g, true); all &= ok("latency bit follows the levels, the rest stays", c && g.r[0x46430] == 0x00802000); }
 +    puts(all ? "all ok" : "FAILED"); return !all;
 +}
+diff --git a/g15/teste_go.cpp b/g15/teste_go.cpp
+new file mode 100644
+index 0000000..5d52a9d
+--- /dev/null
++++ b/g15/teste_go.cpp
+@@ -0,0 +1,20 @@
++// Whether a start gets the HDMI port (kexts/XeGfxIntelFB/xifb_go.h): g++ -std=c++17 -fsanitize=address,undefined g15/teste_go.cpp
++#include "../kexts/XeGfxIntelFB/xifb_go.h"
++#include <cstdio>
++#include <string>
++static int bad, n;
++static XifbGo ask(const std::string &v, uint64_t now, uint64_t up) { return xifbGo((const uint8_t *)v.data(), (unsigned)v.size(), now, up); }
++static bool au(const std::string &v) { return xifbAuto((const uint8_t *)v.data(), (unsigned)v.size()); }
++static void ck(bool ok, const char *what) { n++; if (!ok) { bad++; printf("FAIL %s\n", what); } }
++int main() {
++    const uint64_t T = 1798462800; const std::string t = std::to_string(T);
++    ck(au("1") && au(std::string("1\0", 2)) && !au("") && !au("0") && !au("11") && !au("%01") && !au(std::string(1, '\1')), "auto");
++    ck(ask("no", T, 9) == XIFB_GO_NO && ask(std::string("no\0", 3), T, 9) == XIFB_GO_NO, "no");
++    for (const char *s : { "", "0", "1", "No", "nope", "179846280", "17984628000", "17984628x0", "+179846280", " 179846280", "1798462800\n", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" }) ck(ask(s, T, 100) == XIFB_GO_WAIT, s);
++    ck(ask(std::string("1798462800\0", 11), T + 1, 9) == XIFB_GO_YES, "with an end");
++    for (uint64_t up = 0; up <= 300; up++) for (int d = -300; d <= 300; d++) ck(ask(t, T + d, up) == (d >= 0 && (uint64_t)d < up ? XIFB_GO_YES : XIFB_GO_WAIT), "each second");
++    // what a hung start left behind, however soon the next one begins (even in the same second), never counts again
++    for (int off = 0; off <= 600; off++) for (uint64_t up = 0; up <= 60; up++) ck(ask(t, T + off + up, up) == XIFB_GO_WAIT, "left behind");
++    ck(ask(t, 0, 50) == XIFB_GO_WAIT, "a clock at 1970");
++    printf("go: %d checks, %d wrong\n", n, bad); return bad != 0;
++}
 diff --git a/g15/teste_hdmi.cpp b/g15/teste_hdmi.cpp
 new file mode 100644
 index 0000000..6223f49
@@ -329,35 +355,6 @@ index 0000000..6223f49
 +    srand(1); for (int i = 0; i < 300000; i++) { uint8_t g[256]; for (auto &b : g) b = rand(); if (i & 1) g[128] = 2; if (i & 2) memcpy(g, e, 130), g[130] = rand(); XifbHdmiMode q[32]; XifbHdmiSink z; const uint32_t c = xifbHdmiModes(g, i & 4 ? 128 : 256, 340000, q, 32, &z);
 +        if (!c || c > 32) { CK(0, "count %u", c); break; } for (uint32_t j = 0; j < c; j++) if (q[j].ht <= q[j].hse - 1 || q[j].vt <= q[j].vse - 1 || q[j].hss < q[j].ha || q[j].khz > 340000) { CK(0, "mode"); i = 1 << 30; break; } if (i >= 1 << 30) break; }
 +    printf("%d checks, %d failed\n", checks, bad); return bad != 0;
-+}
-diff --git a/g15/teste_once.cpp b/g15/teste_once.cpp
-new file mode 100644
-index 0000000..9f9db0a
---- /dev/null
-+++ b/g15/teste_once.cpp
-@@ -0,0 +1,23 @@
-+// The permission for one start (kexts/XeGfxIntelFB/xifb_once.h): g++ -std=c++17 -fsanitize=address,undefined g15/teste_once.cpp
-+#include "../kexts/XeGfxIntelFB/xifb_once.h"
-+#include <cstdio>
-+#include <cstring>
-+#include <string>
-+static int bad, n;
-+static XifbOnce ask(const std::string &v, uint64_t now, int64_t *age) { return xifbOnce((const uint8_t *)v.data(), (unsigned)v.size(), now, age); }
-+static void ck(bool ok, const char *what) { n++; if (!ok) { bad++; printf("FAIL %s\n", what); } }
-+int main() {
-+    int64_t a; const uint64_t T = 1798462800; const std::string t = std::to_string(T);
-+    ck(ask("", T, &a) == XIFB_ONCE_NONE, "empty"); ck(ask("0", T, &a) == XIFB_ONCE_NONE, "used up"); ck(ask(std::string("0\0", 2), T, &a) == XIFB_ONCE_NONE, "used up, with an end");
-+    ck(ask(std::string(3, '\0'), T, &a) == XIFB_ONCE_NONE, "zeros"); ck(ask(t + '\0', T + 40, &a) == XIFB_ONCE_YES && a == 40, "with an end");
-+    for (const char *s : { "1", "%00", "179846280", "17984628000", "17984628x0", "-179846280", "+179846280", " 179846280", "1798462800\n", "0x6b32a1b0", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" }) ck(ask(s, T, &a) == XIFB_ONCE_BAD, s);
-+    for (int64_t d = -100000; d <= 100000; d++) { const XifbOnce w = ask(t, T + d, &a); ck(a == d && w == (d < 0 ? XIFB_ONCE_BAD : d <= XIFB_ONCE_S ? XIFB_ONCE_YES : XIFB_ONCE_LATE), "each second"); }
-+    ck(ask(t, 0, &a) == XIFB_ONCE_BAD, "a clock at 1970"); ck(ask("9999999999", T, &a) == XIFB_ONCE_BAD, "far ahead");
-+    // Starts that hang, and never write anything (the value stays): every wait from the restart to the first driver start, and
-+    // from there to the next. No start later than the limit has the port, so it can hang only inside the limit
-+    for (int first = 5; first <= 400; first += 5) for (int next = 5; next <= 400; next += 5) {
-+        int hangs = 0; int64_t last = 0;
-+        for (int64_t s = first; s < 5000; s += next) if (ask(t, T + s, &a) == XIFB_ONCE_YES) { hangs++; last = s; } else break;
-+        ck(last <= XIFB_ONCE_S && hangs <= XIFB_ONCE_S / next + 1 && (first <= XIFB_ONCE_S || !hangs), "hung starts"); }
-+    printf("permission: %d checks, %d wrong\n", n, bad); return bad != 0;
 +}
 diff --git a/kexts/XeGfxAGDC/nvrm-agdc.cpp b/kexts/XeGfxAGDC/nvrm-agdc.cpp
 index ea32348..4dc0e22 100644
@@ -1727,7 +1724,7 @@ index 0000000..1307763
 +0x4010004,0xfffffffe,0x5f084,
 +};
 diff --git a/kexts/XeGfxIntelFB/intelfb.cpp b/kexts/XeGfxIntelFB/intelfb.cpp
-index 479a944..c6830fd 100644
+index 479a944..239137d 100644
 --- a/kexts/XeGfxIntelFB/intelfb.cpp
 +++ b/kexts/XeGfxIntelFB/intelfb.cpp
 @@ -32,6 +32,7 @@ static const char *xifbModelName(uint16_t dev)
@@ -1784,7 +1781,7 @@ index 479a944..c6830fd 100644
  #define XIFB_SLEEP_N (sizeof kXifbSleepRegs / sizeof kXifbSleepRegs[0])
  
 +class XeGfxIntelFramebuffer; class XeGfxIntelHDMIFramebuffer;
-+void xifbHdmiStart(XeGfxIntelFramebuffer *main);    // the same at start, with a permission for this one start: xifb_once.h
++void xifbHdmiStart(XeGfxIntelFramebuffer *main);    // the same at start, when it is turned on: xifb_go.h
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main);   // the HDMI port as a second screen, on request: xifb_hdmi_fb.h
 +int xifbHdmiState();
 +void xifbHdmiCoreDown();
@@ -2234,6 +2231,36 @@ index 0000000..a043476
 +    return lines + 1u <= vblank;
 +}
 +#endif
+diff --git a/kexts/XeGfxIntelFB/xifb_go.h b/kexts/XeGfxIntelFB/xifb_go.h
+new file mode 100644
+index 0000000..4ea116a
+--- /dev/null
++++ b/kexts/XeGfxIntelFB/xifb_go.h
+@@ -0,0 +1,24 @@
++// Whether this start gets the HDMI port, apart from the kernel so that g15/teste_go.cpp can run it.
++//
++// With xegfx-hdmi-auto=1 in NVRAM the driver waits, at most XIFB_GO_WAIT_MS, for the word of hdmi/boot.sh, which launchd starts
++// about a second earlier. That script first looks on the disk whether the last start with the port came through, notes on the disk
++// that this one has begun, and only then writes the time into NVRAM's copy in memory. A start that hangs leaves its note there, and
++// the next one gets "no". The time has to be of this very start: one that a hung start left behind never counts, however recent.
++#pragma once
++#include <stdint.h>
++#define XIFB_AUTO_VAR   "xegfx-hdmi-auto"
++#define XIFB_GO_VAR     "xegfx-hdmi-go"
++#define XIFB_GO_WAIT_MS 3000
++enum XifbGo { XIFB_GO_WAIT, XIFB_GO_YES, XIFB_GO_NO };
++static inline unsigned xifbGoLen(const uint8_t *p, unsigned n) { while (n && !p[n - 1]) n--; return n; }
++static inline bool xifbAuto(const uint8_t *p, unsigned n) { return xifbGoLen(p, n) == 1 && p[0] == '1'; }
++// p, n: the value (it may end in a 0); now: the clock, in seconds since 1970; up: seconds since this start began
++static inline XifbGo xifbGo(const uint8_t *p, unsigned n, uint64_t now, uint64_t up)
++{
++    n = xifbGoLen(p, n);
++    if (n == 2 && p[0] == 'n' && p[1] == 'o') return XIFB_GO_NO;
++    if (n != 10) return XIFB_GO_WAIT;
++    uint64_t t = 0;
++    for (unsigned i = 0; i < n; i++) { if (p[i] < '0' || p[i] > '9') return XIFB_GO_WAIT; t = t * 10 + (p[i] - '0'); }
++    return t <= now && now - t < up ? XIFB_GO_YES : XIFB_GO_WAIT;
++}
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi.h b/kexts/XeGfxIntelFB/xifb_hdmi.h
 new file mode 100644
 index 0000000..9369199
@@ -2629,21 +2656,21 @@ index 0000000..9369199
 +#endif
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi_fb.h b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 new file mode 100644
-index 0000000..b2420c7
+index 0000000..bfdd6bb
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,514 @@
 +// The HDMI port as a second screen: an IOFramebuffer of its own on pipe B (the register work is in xifb_hdmi.h). Included
 +// by intelfb.cpp after XeGfxIntelFramebuffer, whose registers, power lock and memory latencies it uses.
 +//
-+// Nothing here runs by itself. The screen is made next to the panel, before anybody can open either, in a start that has a
-+// permission (xifb_once.h), or later when debug.xefb_hdmi is set to 1, and lasts until the next restart. WindowServer opens
++// Nothing here runs by itself. The screen is made next to the panel, before anybody can open either, in a start that hdmi/boot.sh
++// says yes to (xifb_go.h), or later when debug.xefb_hdmi is set to 1, and lasts until the next restart. WindowServer opens
 +// framebuffers only when it starts. A thread call looks at the plug once a second (the GPU's interrupt belongs to XeGfx) and tells
 +// IOGraphics when a display came or went. Frames arrive as on the built-in panel: XeGfxAccel maps WindowServer's surface in the
 +// GGTT and asks for a flip, or copies into the memory below.
 +#pragma once
 +#include "xifb_hdmi.h"
-+#include "xifb_once.h"
++#include "xifb_go.h"
 +#include "../XeGfxAccel/nvrm_vram_abi.h"
 +#include <IOKit/graphics/IOGraphicsInterfaceTypes.h>
 +#define XIFB_HDMI_MEM  (3840u * 2160u * 4u)
@@ -3112,22 +3139,32 @@ index 0000000..b2420c7
 +};
 +OSDefineMetaClassAndStructors(XeGfxIntelHDMIFramebuffer, IOFramebuffer)
 +XeGfxIntelHDMIFramebuffer *XeGfxIntelHDMIFramebuffer::gHdmi;
-+// from the panel's start. Without a permission that is still good nothing at all happens here
++// from the panel's start. Without xegfx-hdmi-auto=1 nothing at all happens here
 +void xifbHdmiStart(XeGfxIntelFramebuffer *main)
 +{
 +    IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
-+    OSObject *v = o->copyProperty(XIFB_ONCE_VAR); OSData *d = OSDynamicCast(OSData, v); OSString *s = OSDynamicCast(OSString, v);
-+    const uint8_t *p = d ? (const uint8_t *)d->getBytesNoCopy() : s ? (const uint8_t *)s->getCStringNoCopy() : nullptr;
-+    clock_sec_t now = 0; clock_usec_t us = 0; clock_get_calendar_microtime(&now, &us);
-+    int64_t age = 0; const XifbOnce w = p ? xifbOnce(p, d ? d->getLength() : s->getLength(), now, &age) : XIFB_ONCE_NONE;
-+    if (v) v->release();
-+    if (w != XIFB_ONCE_NONE) {
-+        if (OSData *z = OSData::withBytes("0", 1)) { o->setProperty(XIFB_ONCE_VAR, z); z->release(); }   // used up. Tidiness: the time is what counts
-+        char b[96]; snprintf(b, sizeof b, "%s, %lld s old, limit %d", w == XIFB_ONCE_YES ? "used" : w == XIFB_ONCE_LATE ? "too late" : "not readable", (long long)age, XIFB_ONCE_S);
-+        main->setProperty("XeHDMIPermission", b); XIFBLOG("hdmi: permission for this start: %s", b);
++    // reads a variable, as data or text, into b
++    auto get = [o](const char *name, uint8_t *b, unsigned max) -> unsigned {
++        OSObject *v = o->copyProperty(name); OSData *d = OSDynamicCast(OSData, v); OSString *s = OSDynamicCast(OSString, v);
++        const void *p = d ? d->getBytesNoCopy() : s ? s->getCStringNoCopy() : nullptr; unsigned n = !p ? 0 : d ? d->getLength() : s->getLength();
++        if (n > max) n = 0;
++        if (n) bcopy(p, b, n);
++        if (v) v->release();
++        return n; };
++    uint8_t b[16]; unsigned n = get(XIFB_AUTO_VAR, b, sizeof b);
++    if (!xifbAuto(b, n)) { o->release(); return; }
++    XifbGo go = XIFB_GO_WAIT; int ms = 0;
++    for (;; ms += 20) {
++        n = get(XIFB_GO_VAR, b, sizeof b);
++        clock_sec_t now = 0; clock_usec_t us = 0; clock_get_calendar_microtime(&now, &us);
++        uint64_t up = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &up);
++        if ((go = xifbGo(b, n, now, up / 1000000000ull)) != XIFB_GO_WAIT || ms >= XIFB_GO_WAIT_MS) break;
++        IOSleep(20);
 +    }
 +    o->release();
-+    if (w != XIFB_ONCE_YES) return;
++    char t[64]; snprintf(t, sizeof t, "%s after %d ms", go == XIFB_GO_YES ? "yes" : go == XIFB_GO_NO ? "no" : "no answer", ms);
++    main->setProperty("XeHDMIAtStart", t); XIFBLOG("hdmi: at start: %s", t);
++    if (go != XIFB_GO_YES) return;
 +    XeGfxIntelHDMIFramebuffer::create(main);
 +    // its matching runs on another thread; the panel follows when that is done, 200 ms at most
 +    XeGfxIntelHDMIFramebuffer *h = XeGfxIntelHDMIFramebuffer::gHdmi; int i = 0;
@@ -3137,32 +3174,3 @@ index 0000000..b2420c7
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main) { XeGfxIntelHDMIFramebuffer::create(main); }
 +int xifbHdmiState() { return XeGfxIntelHDMIFramebuffer::state(); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }
-diff --git a/kexts/XeGfxIntelFB/xifb_once.h b/kexts/XeGfxIntelFB/xifb_once.h
-new file mode 100644
-index 0000000..2e2f2ab
---- /dev/null
-+++ b/kexts/XeGfxIntelFB/xifb_once.h
-@@ -0,0 +1,23 @@
-+// The permission for one start with the HDMI port, apart from the kernel so that g15/teste_once.cpp can run it.
-+//
-+// "XeGfx HDMI" writes the time (seconds since 1970, as digits) into NVRAM right before it restarts the Mac. A start uses it only
-+// in the XIFB_ONCE_S seconds after that. So a start that hangs does not come back: by the next one the permission has run out by
-+// itself. Nothing has to be written during the bad start for that, and on 27/12 a value written in a start that hung was gone.
-+#pragma once
-+#include <stdint.h>
-+#define XIFB_ONCE_VAR "xegfx-hdmi-once"
-+#define XIFB_ONCE_S   180
-+enum XifbOnce { XIFB_ONCE_NONE, XIFB_ONCE_YES, XIFB_ONCE_LATE, XIFB_ONCE_BAD };
-+// p, n: the value (it may end in a 0); now: the clock; *age: seconds since it was written
-+static inline XifbOnce xifbOnce(const uint8_t *p, unsigned n, uint64_t now, int64_t *age)
-+{
-+    *age = 0;
-+    while (n && !p[n - 1]) n--;
-+    if (!n || (n == 1 && p[0] == '0')) return XIFB_ONCE_NONE;
-+    if (n != 10) return XIFB_ONCE_BAD;                         // 2001 to 2286
-+    uint64_t t = 0;
-+    for (unsigned i = 0; i < n; i++) { if (p[i] < '0' || p[i] > '9') return XIFB_ONCE_BAD; t = t * 10 + (p[i] - '0'); }
-+    *age = (int64_t)now - (int64_t)t;
-+    if (*age < 0) return XIFB_ONCE_BAD;                        // written later than now: the clock was changed
-+    return *age <= XIFB_ONCE_S ? XIFB_ONCE_YES : XIFB_ONCE_LATE;
-+}
