@@ -258,10 +258,10 @@ index 0000000..5d52a9d
 +}
 diff --git a/g15/teste_hdmi.cpp b/g15/teste_hdmi.cpp
 new file mode 100644
-index 0000000..6223f49
+index 0000000..97e32dd
 --- /dev/null
 +++ b/g15/teste_hdmi.cpp
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,107 @@
 +// The HDMI sequences of xifb_hdmi.h against a model of the registers: g++ -std=c++17 -O1 -fsanitize=address,undefined
 +#include "../kexts/XeGfxIntelFB/xifb_hdmi.h"
 +#include <map>
@@ -275,7 +275,7 @@ index 0000000..6223f49
 +#define CK(c, ...) do { checks++; if (!(c)) { bad++; printf("FAIL %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 +struct Hw {
 +    std::map<uint32_t, uint32_t> r; std::vector<std::pair<uint32_t, uint32_t>> log; std::set<uint32_t> stuck; uint8_t edid[256] = {}; bool sink = true; int gpos = -1, gsub = 0; bool nak = false;
-+    uint64_t t = 0;
++    uint64_t t = 0; bool pend = false;                   // pending bits clear when written as 1
 +    Hw() {                                               // the T14 with the panel on, from its own report
 +        r[0x45404] = 0xfc0f; r[0x45400] = 0x5405; r[0x45454] = 3; r[0x45444] = 3; r[0x46000] = 0x00780164; r[0x51004] = 0x40000000; r[0x46014] = 0xcc000000;
 +        r[0x164280] = 0x01e07801; r[0x45008] = r[0x44fe8] = r[0x44300] = r[0x44304] = 0xc040c000; r[0x64100] = 0x80; r[0x64000] = 0x80000002; r[0x70008] = 0xc0000000;
@@ -292,6 +292,7 @@ index 0000000..6223f49
 +        // nothing of the panel's: pipe A, its transcoder, port and PHY A, the panel's PLL, slices 1 and 2
 +        CK(!(a >= 0x70000 && a < 0x71000) && !(a >= 0x60000 && a < 0x61000) && a != 0x64000 && !(a >= 0x162000 && a < 0x163000) && a != 0x46014 && a != 0x45008 && a != 0x44fe8 &&
 +           a != 0x16428c && a != 0x164290 && a != 0x46140 && a != 0x45404 && a != 0x46000 && a != 0x46070 && a != 0x4438c, "the panel's register %x written", a);
++        if (pend && (a == 0xc4008 || a == 0x44478)) { r[a] &= ~v; return; }
 +        const uint32_t was = r[a]; r[a] = v;
 +        auto st = [&](uint32_t en, uint32_t s) { if (!stuck.count(a)) r[a] = v & en ? r[a] | s : r[a] & ~s; else r[a] = (r[a] & ~s) | (was & s); };
 +        if (a == 0x46010) { st(1u << 27, 1u << 26); uint32_t k = r[a]; if (!stuck.count(0x46011)) k = v >> 31 ? k | 1u << 30 : k & ~(1u << 30); else k &= ~(1u << 30); r[a] = k; CK(!(v >> 31) || (was & (1u << 26)), "PLL enabled without power"); }
@@ -330,6 +331,18 @@ index 0000000..6223f49
 +    { Hw h; memcpy(h.edid, e, 256); uint8_t b[256]; CK(xifbHdmiEdidBlock(h, 0, b) && xifbHdmiEdidBlock(h, 1, b + 128) && !memcmp(b, e, 256), "EDID"); CK(h.r[0xc5100] == 0, "bus left on");
 +      h.sink = false; CK(!xifbHdmiEdidBlock(h, 0, b), "no sink"); h.sink = true; CK(xifbHdmiEdidBlock(h, 0, b), "after a refusal"); h.edid[20] ^= 1; CK(!xifbHdmiEdidBlock(h, 0, b), "checksum"); }
 +    { Hw h; h.r[0xc4030] = 0x3b; xifbHdmiHpdOn(h); CK(h.r[0xc4030] == 0x88, "hpd %x", h.r[0xc4030]); CK(!xifbHdmiHpd(h), "hpd"); h.r[0xc4000] = 0x30000; CK(xifbHdmiHpd(h), "hpd"); }
++    // the plug interrupts, with the values of the T14 after its first plug (28/12): is anything pending that may interrupt?
++    { auto storm = [](Hw &h) { return (h.r[0xc4008] & h.r[0xc400c] & ~h.r[0xc4004]) || (h.r[0x44478] & h.r[0x4447c] & ~h.r[0x44474]); };
++      auto fw = [](Hw &h) { h.r[0xc4004] = 0x30853f07; h.r[0xc400c] = 0x0f020000; h.r[0x44474] = 0xfff0fff0; h.r[0x4447c] = 0x000f000f; h.pend = true; };
++      auto plug = [](Hw &h, bool in) { h.r[0xc4000] = in ? 0x30000 : 0x10000; if (h.r[0xc4030] & 0x80) h.r[0xc4008] |= 1u << 17; };
++      Hw a; fw(a); xifbHdmiHpdOn(a); plug(a, true); CK(storm(a), "the model does not show what happened");      // as it was until now
++      CK(xifbHdmiQuiet(a) && !storm(a) && !a.r[0xc4008], "a pending one stays");
++      Hw b; fw(b);
++      for (int i = 0; i < 6; i++) { const bool q = xifbHdmiQuiet(b); CK(q == (i == 0 || i == 3), "quiet %d", i); xifbHdmiHpdOn(b); CK(!storm(b), "storm before %d", i);
++          plug(b, i & 1); CK(!storm(b), "storm after plug %d", i); CK(xifbHdmiHpd(b) == (bool)(i & 1), "plug not seen %d", i); if (i == 2) fw(b); }   // fw(): a sleep brought them back
++      for (uint32_t x : { 0x44478u, 0xc4008u }) { Hw c; fw(c); c.r[x] = 0x000a0003; xifbHdmiQuiet(c); CK(!storm(c) && !c.r[x], "pending %x", x); }
++      Hw d; d.log.clear(); CK(!xifbHdmiQuiet(d) && d.log.empty(), "written without need");
++      Hw e2; e2.r[0xc400c] = e2.r[0x4447c] = ~0u; e2.log.clear(); CK(!xifbHdmiQuiet(e2) && e2.log.empty(), "written with the core down"); }
 +    // every mode on, checked, off again: the hardware as it was
 +    for (uint32_t i = 0; i < n; i++) for (int hd = 0; hd < 2; hd++) {
 +        Hw h; auto before = h.r; const int r = xifbHdmiOn(h, m[i], w, 0x10000000, m[i].ha * 4, hd, s.qs, 0);
@@ -2263,10 +2276,10 @@ index 0000000..4ea116a
 +}
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi.h b/kexts/XeGfxIntelFB/xifb_hdmi.h
 new file mode 100644
-index 0000000..9369199
+index 0000000..c9d8f2d
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi.h
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,402 @@
 +// SPDX-License-Identifier: MIT
 +// HDMI on DDI B, pipe B and transcoder B of display version 13 (Alder/Raptor Lake-P, U, H): i915's order for a TMDS
 +// output of at most 340 MHz (hsw_crtc_enable, intel_ddi_pre_enable_hdmi, intel_ddi_enable_hdmi and the way back),
@@ -2377,6 +2390,21 @@ index 0000000..9369199
 +template <class H> static void xifbHdmiHpdOn(H &h) {
 +    const uint32_t v = h.rd(0xc4030) & ~0x33333333u;
 +    if (!(v & 0x80u)) h.wr(0xc4030, v | 0x80u);
++}
++// The firmware leaves the plug interrupts of the ports on (measured: SDEIER 0f020000, 0x4447c 000f000f), and with i915's display
++// code off nobody answers them: xg_vblank.c knows pipe A only. Once detection was on, the first plug stayed pending and the GPU
++// interrupted 262000 times a second until the next restart (28/12). The plug is read from the live state (0xc4000), which needs
++// no interrupt: so they go off before detection comes on, and again whenever a wake brought them back.
++template <class H> static bool xifbHdmiQuiet(H &h) {
++    static const uint32_t r[2][2] = { { 0xc400c, 0xc4008 }, { 0x4447c, 0x44478 } };   // what may interrupt, what is pending
++    bool any = false;
++    for (const auto &p : r) {
++        const uint32_t on = h.rd(p[0]);
++        if (!on || on == ~0u) continue;
++        h.wr(p[0], 0); any = true;
++        for (int i = 0; i < 2; i++) { const uint32_t v = h.rd(p[1]); if (v && v != ~0u) h.wr(p[1], v); }   // it can hold two
++    }
++    return any;
 +}
 +template <class H> static bool xifbHdmiHpd(H &h) { const uint32_t v = h.rd(0xc4000); return v != ~0u && (v & (1u << 17)); }
 +
@@ -2656,10 +2684,10 @@ index 0000000..9369199
 +#endif
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi_fb.h b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 new file mode 100644
-index 0000000..fbfde49
+index 0000000..caf453d
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
-@@ -0,0 +1,515 @@
+@@ -0,0 +1,516 @@
 +// The HDMI port as a second screen: an IOFramebuffer of its own on pipe B (the register work is in xifb_hdmi.h). Included
 +// by intelfb.cpp after XeGfxIntelFramebuffer, whose registers, power lock and memory latencies it uses.
 +//
@@ -2826,6 +2854,7 @@ index 0000000..fbfde49
 +    void look() {
 +        if (!coreUp() || !fConn.proc) { fSeen = 0; return; }
 +        Io io = { fMain };
++        if (xifbHdmiQuiet(io)) XIFBLOG("hdmi: plug interrupts off, nobody answers them");
 +        xifbHdmiHpdOn(io);
 +        const bool plug = xifbHdmiHpd(io);
 +        if (plug == fPresent) {

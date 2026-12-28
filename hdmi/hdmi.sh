@@ -74,6 +74,8 @@ case "${1:-}" in
       echo "== at start"; ioreg -rc XeGfxIntelFramebuffer -d1 -w0 | grep XeHDMIAtStart; sysctl kern.boottime; ps -o lstart=,etime=,user= -p "$(pgrep -x WindowServer | head -1)"; ioreg -rc XeGfxBoot -d1 -w0 | grep Times
       nvram -p | grep -E 'xegfx|xeintelfb'; ls -la "$LD" "$S" 2>&1; tail -40 "$S/boot.log" 2>&1
       echo "== port"; ioreg -lw0 -r -c XeGfxIntelHDMIFramebuffer -d1 | grep -E '"(XeHDMI|IOFB|IOPower|NVRM|AAPL|IOAccel)|XeGfxIntelHDMI' | cut -c1-900
+      echo "== interrupts"; powermetrics --samplers interrupts,cpu_power -n 1 -i 3000 2>/dev/null | grep -E 'GFX0|package power|Package 0 C-state'
+      for r in 802816 802820 802824 802828 802864 279668 279672 279676 279040; do sysctl debug.xefb_reg=$r >/dev/null 2>&1; echo "$r $(sysctl -n debug.xefb_reg 2>/dev/null)"; done
       echo "== panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep -E '"XeFB' | cut -c1-400
       echo "== displays"; ioreg -lw0 -r -c IODisplayConnect | grep -E '\+-o|DisplayProductID|DisplayVendorID' | cut -c1-200; system_profiler SPDisplaysDataType 2>/dev/null
       echo "== service"; sysctl debug 2>/dev/null | grep -E 'xegfx_agdc|xeaccel(fb|_iop|_heads|_pipe|_igpu)|xefb_(power|sleep_info)' | cut -c1-600
