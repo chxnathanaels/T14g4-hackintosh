@@ -1,9 +1,9 @@
 diff --git a/g15/teste_arm.cpp b/g15/teste_arm.cpp
 new file mode 100644
-index 0000000..4cad77e
+index 0000000..62ede98
 --- /dev/null
 +++ b/g15/teste_arm.cpp
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,74 @@
 +// Every order in which the threads of a start can run, against the real lock order of kexts/XeGfxAccel/accel/xe_arm.h.
 +// g++ -std=c++17 -O2 g15/teste_arm.cpp
 +// The threads, from IOGraphics-600 (IOFramebuffer.cpp: open(), the system work loop) and nvrm-accel.cpp (triggerLocked):
@@ -71,6 +71,11 @@ index 0000000..4cad77e
 +    // who gets a pipe
 +    const bool w = xeArmMay(4, 0, false) && xeArmMay(4, 16, true) && !xeArmMay(3, 0, true) && !xeArmMay(3, 16, false) && !xeArmMay(3, 8, true) && xeArmMay(3, 16, true) && xeArmMay(3, 24, true);
 +    ok &= w; printf("%s the panel first, the port only when it is open\n", w ? "ok  " : "FAIL");
++    // the boot thread's 300 questions (xg_boot_arm_display): when does it arm, with no port, and with one that opens at question k
++    bool q = true;
++    for (int k = -1; k <= 400; k++) { unsigned asked = 0; int at = -1; for (int i = 0; i < 300 && at < 0; i++) { if (xeArmWait(k >= 0, k >= 0 && i >= k, asked)) asked++; else at = i; }
++        q &= at == (k < 0 ? 0 : k < XE_ARM_WAITS ? k : XE_ARM_WAITS); }
++    ok &= q; printf("%s arming waits for the port, but never past %d questions\n", q ? "ok  " : "FAIL", XE_ARM_WAITS);
 +    puts(ok ? "all right" : "FAILED"); return !ok;
 +}
 diff --git a/g15/teste_d13.cpp b/g15/teste_d13.cpp
@@ -381,7 +386,7 @@ index ea32348..4dc0e22 100644
      for (unsigned i = n; i < kAgdcMaxFB; i++) if (tab[i]) {
          hole++; SCANLOG("slot %u (id %#llx) sits beyond a hole at slot %u: left out", i, (unsigned long long)tab[i]->getRegistryEntryID(), n);
 diff --git a/kexts/XeGfxAccel/accel/nvrm-accel.cpp b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
-index 5b7a5b9..f4f6ddb 100644
+index 5b7a5b9..66d3a7a 100644
 --- a/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 +++ b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 @@ -55,6 +55,9 @@ static bool xeaccel_verbose() { static int v = -1; if (v < 0) { int x = 0; v = P
@@ -419,8 +424,13 @@ index 5b7a5b9..f4f6ddb 100644
  #endif
          const char *what = "kept";
          if (idx >= kNvMaxFB) what = "OUT OF RANGE -- this head will get no pipe";
-@@ -775,8 +782,20 @@ public:
+@@ -773,10 +780,24 @@ public:
+         }
+         return false;
      }
++#ifdef NMX_XEGFX
++    static bool fbOpen(IOService *fb) { OSObject *o = fb->copyProperty("IOFBUIScale"); if (o) o->release(); return o != nullptr; }   // set in IOFramebuffer::open()
++#endif
      unsigned registerPendingLocked(const char *why) {
          unsigned added = 0;
 +#ifdef NMX_XEGFX
@@ -429,8 +439,7 @@ index 5b7a5b9..f4f6ddb 100644
 +            IOService *fb = fFBs[i];
 +            if (!fb) continue;
 +            if (i == 3) {                       // see xe_arm.h
-+                OSObject *o = fb->copyProperty("IOFBUIScale"); const bool open = o != nullptr; if (o) o->release();
-+                if (!xeArmMay(i, fFBRegistered, open)) { ALOG("  %s: the HDMI port is not open yet or the panel has no pipe: left out", why); continue; }
++                if (!xeArmMay(i, fFBRegistered, fbOpen(fb))) { ALOG("  %s: the HDMI port is not open yet or the panel has no pipe: left out", why); continue; }
 +            }
 +#else
          for (unsigned i = 0; i < kNvMaxFB; i++) {
@@ -440,7 +449,7 @@ index 5b7a5b9..f4f6ddb 100644
              if (!fb) {
                  // The Intel panel (index 4, NMIntelFB) does not wait for NVIDIA heads that never publish: a machine with one
                  // monitor publishes only head 0, and the walk stopped there, so the Intel head got no pipe (measured 10-10,
-@@ -787,6 +806,7 @@ public:
+@@ -787,6 +808,7 @@ public:
                           "this walk", why, i, gNvHeadsPublished);
                  break;
              }
@@ -448,7 +457,7 @@ index 5b7a5b9..f4f6ddb 100644
              if (fFBRegistered & (1u << i)) continue;
              if (i == 4 && !gNvIgpu) break;   // the Intel panel waits for debug.xeaccel_igpu=1
              // When the accelerator is up before WindowServer opens the framebuffer (a boot with no script), the family
-@@ -1041,16 +1061,14 @@ public:
+@@ -1041,16 +1063,16 @@ public:
      // WindowServer takes them the other way round: IOFramebuffer::open() holds the gate and its notifications want the
      // accelerator's lock. When the boot thread landed inside open(), both waited for each other and the boot stopped at the
      // logo (2026-12-21). So the gate comes first here too.
@@ -464,11 +473,13 @@ index 5b7a5b9..f4f6ddb 100644
          IOWorkLoop *wl = fb ? fb->getWorkLoop() : nullptr;
 -        if (wl) { wl->runAction(&NVAccel::triggerGated, fb, (void *)(intptr_t)how); return; }
 +        IOFramebuffer *port = OSDynamicCast(IOFramebuffer, (OSObject *)gAccel->fFBs[3]);
++        static unsigned asked;                  // one writer: XeGfx's boot thread
++        if (how >= 3 && !gNvAccelArmed && xeArmWait(port != nullptr, port && fbOpen(port), asked)) { if (!asked++) ALOG("sysctl debug.xeaccelfb=%d: waiting for the HDMI port to be opened", how); return; }
 +        if (wl) { XeArmGates<IOWorkLoop, OSObject, IOReturn>::run(port ? port->getGraphicsSystemWorkLoop() : nullptr, wl, port ? port->getWorkLoop() : nullptr, fb, &NVAccel::triggerLocked, how); return; }
  #endif
          triggerLocked(how);
      }
-@@ -1187,6 +1205,11 @@ public:
+@@ -1187,6 +1209,11 @@ public:
                  fBootNote = addMatchingNotification(gIOFirstPublishNotification, bm, &NVAccel::fbPublished, this, nullptr, 0);
                  bm->release();
              }
@@ -480,7 +491,7 @@ index 5b7a5b9..f4f6ddb 100644
              OSDictionary *fbm = nullptr;
  #elif defined(NMX_ACCEL)
              // AMD/Intel: the Metal device is for apps; WindowServer draws into NMXGPU's framebuffer, and the plugin copies
-@@ -2001,7 +2024,8 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
+@@ -2001,7 +2028,8 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
  extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_tile_ok, sysctl__debug_xeaccel_iop_xe_tile_copied;
  extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
  extern struct sysctl_oid sysctl__debug_xeaccel_colour, sysctl__debug_xeaccel_colour_vid, sysctl__debug_xeaccel_colour_err, sysctl__debug_xeaccel_colour_dirty;
@@ -490,7 +501,7 @@ index 5b7a5b9..f4f6ddb 100644
  static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); boot-arg -xegfxnoflip starts with it off
  static void nvXeVblSysctls(void)
  {
-@@ -2092,23 +2116,34 @@ void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *ar
+@@ -2092,23 +2120,34 @@ void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *ar
  struct thread_call *thread_call_allocate(void (*func)(void *, void *), void *param0);
  int thread_call_enter(struct thread_call *call);
  }
@@ -533,7 +544,7 @@ index 5b7a5b9..f4f6ddb 100644
      IOLockUnlock(gXeSwapLock);
      return idle;
  }
-@@ -2208,30 +2243,30 @@ static unsigned nvXeTileCtl(unsigned id, unsigned op)
+@@ -2208,30 +2247,30 @@ static unsigned nvXeTileCtl(unsigned id, unsigned op)
  }
  SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileFlip, "Intel panel frames shown in X tiles");
  SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_copied, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileCopy, "X-tiled panel frames put back in rows and copied instead");
@@ -573,7 +584,7 @@ index 5b7a5b9..f4f6ddb 100644
      else if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
      else {
          const size_t row = ((pitch < q.pitch) ? pitch : q.pitch) & ~3u;
-@@ -2370,10 +2405,6 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LO
+@@ -2370,10 +2409,6 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LO
  // Only the swap worker touches this state, and performTransaction only once the worker is idle.
  static SInt64 gCntXeFlipOk, gCntXeFlipFallback, gCntXeFlipBusy;
  static int gXeFlipUs, gXeFlipUsMax;
@@ -584,7 +595,7 @@ index 5b7a5b9..f4f6ddb 100644
  static unsigned long long gXeFlipTick;
  static unsigned gXeFlipLogs;
  #define nvXeFlipLog(...) do { if (gXeFlipLogs < 32) { gXeFlipLogs++; ALOG(__VA_ARGS__); } } while (0)
-@@ -2392,44 +2423,68 @@ static bool nvXeFlipLive(IOService *fb)
+@@ -2392,44 +2427,68 @@ static bool nvXeFlipLive(IOService *fb)
      if (sym) sym->release();
      return live != 0;
  }
@@ -671,7 +682,7 @@ index 5b7a5b9..f4f6ddb 100644
      const unsigned id = (unsigned)s->getSurfaceID();
      IOMemoryDescriptor *md = s->getMemoryDescriptor();
      const unsigned n = (unsigned)(((uint64_t)h * pitch + 4095) >> 12);
-@@ -2457,16 +2512,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
+@@ -2457,16 +2516,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
          return -1;
      }
      md->retain(); ((OSObject *)s)->retain();
@@ -692,7 +703,7 @@ index 5b7a5b9..f4f6ddb 100644
      NVAccel *a = NVAccel::gAccel;
      if (!gIopXeFlip || __atomic_load_n(&gXeFlipTestState, __ATOMIC_ACQUIRE) || !a) return 2;
      if (s->getPixelFormat() != 0x42475241u || (pitch & 63)) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
-@@ -2475,31 +2530,32 @@ static int nvXeFlipFrame(void)
+@@ -2475,31 +2534,32 @@ static int nvXeFlipFrame(void)
      q.version = NVRM_VRAM_ABI_VERSION;
      if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || w != q.width || h != q.height) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
      if (!nvXeSwapWaitGpu(s)) return 1;
@@ -733,7 +744,7 @@ index 5b7a5b9..f4f6ddb 100644
      const SInt64 n = OSAddAtomic64(1, &gCntXeFlipOk);
      if (n < 3 || n == 600) ALOG("iop: xe flip #%lld: surface %u on the panel in %d us%s", (long long)n + 1, (unsigned)s->getSurfaceID(), gXeFlipUs, live ? "" : " (not live yet)");
      return 0;
-@@ -2562,24 +2618,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
+@@ -2562,24 +2622,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
      if (logs < 12) { logs++; ALOG("iop: colour bits %#x: linearization %u, gamma %u (first %08x last %08x), matrix %08x %08x %08x / %08x %08x %08x / %08x %08x %08x + %08x %08x %08x -> 0x%x", d,
          c->preN, c->postN, c->postN ? c->post[0][1] : 0, c->postN ? c->post[c->postN - 1][1] : 0, c->m[0], c->m[1], c->m[2], c->m[4], c->m[5], c->m[6], c->m[8], c->m[9], c->m[10], c->m[3], c->m[7], c->m[11], (unsigned)r); }
  }
@@ -769,7 +780,7 @@ index 5b7a5b9..f4f6ddb 100644
      IOLockUnlock(gXeSwapLock);
      _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(pipe, nullptr);
      ((OSObject *)s)->release(); fb->release(); pipe->release();
-@@ -2588,14 +2645,15 @@ static void nvXeSwapRun(void *, void *)
+@@ -2588,14 +2649,15 @@ static void nvXeSwapRun(void *, void *)
  // and performTransaction waits for the worker before it maps one.
  static bool nvXeSwapStart(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch, unsigned turn)
  {
@@ -792,7 +803,7 @@ index 5b7a5b9..f4f6ddb 100644
      return true;
  }
  #endif
-@@ -2633,12 +2691,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2633,12 +2695,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
      }
  
  #ifdef NMX_XEGFX
@@ -807,7 +818,7 @@ index 5b7a5b9..f4f6ddb 100644
  #else
      const bool worker = false;
  #endif
-@@ -2676,7 +2734,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2676,7 +2738,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
          if (!worker) {
              // a copied frame is read here, so its GPU work must be done first
  #ifdef NMX_XEGFX
@@ -816,7 +827,7 @@ index 5b7a5b9..f4f6ddb 100644
  #endif
              nvSurfWaitReady(s->getSurfaceID());
              if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
-@@ -2712,7 +2770,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2712,7 +2774,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
  
      nvAccelIopHome(fb, head);
  #ifdef NMX_XEGFX
@@ -827,10 +838,10 @@ index 5b7a5b9..f4f6ddb 100644
      const unsigned spr = pitch / 4, dpr = q.pitch / 4;
 diff --git a/kexts/XeGfxAccel/accel/xe_arm.h b/kexts/XeGfxAccel/accel/xe_arm.h
 new file mode 100644
-index 0000000..8cc4787
+index 0000000..3da32f2
 --- /dev/null
 +++ b/kexts/XeGfxAccel/accel/xe_arm.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,32 @@
 +// The order of the locks when XeGfx arms the display pipes, apart from the kernel so that g15/teste_arm.cpp can run it.
 +//
 +// Arming delivers a mode change: it takes the accelerator's lock and then, for each pipe, the lock (gate) of that pipe's
@@ -855,6 +866,11 @@ index 0000000..8cc4787
 +        step(owner, &a, nullptr, nullptr, nullptr);
 +    }
 +};
++// When WindowServer opens the panel, the family gives every framebuffer of the GPU a pipe, opened or not (requestProbe() calls
++// IOAccelDisplayMachine::start()). So arming waits for the port to be open too, as in the order that is known to work. Not for
++// ever: XeGfx's boot thread asks every 50 ms, 300 times, and after XE_ARM_WAITS of those the panel comes first.
++#define XE_ARM_WAITS 40
++static inline bool xeArmWait(bool port, bool open, unsigned asked) { return port && !open && asked < XE_ARM_WAITS; }
 +// Which of the two gets a pipe in this walk. The HDMI port (3) only after the panel (4) has one, so that it can never be the one
 +// that marks the accelerator armed, and only once WindowServer has opened it.
 +static inline bool xeArmMay(unsigned head, unsigned registered, bool open) { return head != 3 || ((registered & (1u << 4)) && open); }
