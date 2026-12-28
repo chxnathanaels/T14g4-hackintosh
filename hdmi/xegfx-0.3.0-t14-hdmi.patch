@@ -1,3 +1,78 @@
+diff --git a/g15/teste_arm.cpp b/g15/teste_arm.cpp
+new file mode 100644
+index 0000000..4cad77e
+--- /dev/null
++++ b/g15/teste_arm.cpp
+@@ -0,0 +1,69 @@
++// Every order in which the threads of a start can run, against the real lock order of kexts/XeGfxAccel/accel/xe_arm.h.
++// g++ -std=c++17 -O2 g15/teste_arm.cpp
++// The threads, from IOGraphics-600 (IOFramebuffer.cpp: open(), the system work loop) and nvrm-accel.cpp (triggerLocked):
++//   WindowServer   for each framebuffer: system gate, its gate, the accelerator's lock, and there the gates of the pipes
++//   system work    system gate, then for each framebuffer: its gate, the accelerator's lock
++//   arming         what XeArmGates takes, then registration lock, accelerator's lock, the gate of each pipe
++// A model: it shows what this order can and cannot do with these threads, not that Apple's closed family takes no other lock.
++#include "../kexts/XeGfxAccel/accel/xe_arm.h"
++#include <cstdio>
++#include <vector>
++#include <set>
++#include <string>
++enum { SYS, PANEL, PORT, ACCEL, REG, LOCKS };
++static const char *nm[] = { "system", "panel", "hdmi", "accel", "reg" };
++typedef std::vector<int> Prog;                                    // +lock, -unlock (from 1)
++static Prog *rec;
++static void L(int l) { rec->push_back(l + 1); }
++static void U(int l) { rec->push_back(-(l + 1)); }
++struct Owner {};
++struct Loop { int l; typedef int (*Act)(Owner *, void *, void *, void *, void *);
++    int runAction(Act a, Owner *o, void *x, void *y, void *z, void *w) { L(l); const int r = a(o, x, y, z, w); U(l); return r; } };
++static Loop sys{ SYS }, panel{ PANEL }, port{ PORT }; static Owner own;
++static int pipes, ran, gotHow;
++static void deliver(int how) { ran++; gotHow = how; L(REG); L(ACCEL); L(PANEL); U(PANEL); if (pipes == 2) { L(PORT); U(PORT); } U(ACCEL); U(REG); }
++static void notify() { L(ACCEL); L(PANEL); U(PANEL); if (pipes == 2) { L(PORT); U(PORT); } U(ACCEL); }
++static Prog ws(bool portFirst) { Prog p; rec = &p; int f[2] = { PANEL, PORT }; if (portFirst) { f[0] = PORT; f[1] = PANEL; }
++    for (int i = 0; i < pipes; i++) { L(SYS); L(f[i]); notify(); notify(); U(f[i]); U(SYS); } return p; }
++static Prog work() { Prog p; rec = &p; L(SYS); for (int i = 0; i < pipes; i++) { L(PANEL + i); L(ACCEL); U(ACCEL); U(PANEL + i); } U(SYS); return p; }
++struct St { std::vector<size_t> pc; int who[LOCKS], n[LOCKS]; };
++static std::set<std::string> seen; static long states, dead; static std::string how;
++static void go(const std::vector<Prog> &t, const St &s) {
++    std::string k; for (size_t p : s.pc) { k += (char)p; } if (!seen.insert(k).second) return;      // the pcs determine the locks
++    states++; bool moved = false, done = true;
++    for (size_t i = 0; i < t.size(); i++) {
++        if (s.pc[i] == t[i].size()) continue;
++        done = false; const int op = t[i][s.pc[i]], l = (op > 0 ? op : -op) - 1;
++        if (op > 0 && s.n[l] && s.who[l] != (int)i) continue;     // the gates can be taken again by their owner
++        St q = s; q.pc[i]++; if (op > 0) { q.who[l] = (int)i; q.n[l]++; } else q.n[l]--;
++        moved = true; go(t, q);
++    }
++    if (!done && !moved) { if (!dead++) for (size_t i = 0; i < t.size(); i++) if (s.pc[i] < t[i].size()) { const int l = t[i][s.pc[i]] - 1;
++        how += "   thread " + std::to_string(i) + " has"; for (int j = 0; j < LOCKS; j++) if (s.n[j] && s.who[j] == (int)i) how += std::string(" ") + nm[j]; how += std::string(", waits for ") + nm[l] + "\n"; } }
++}
++static bool run(const char *name, int np, bool sysG, bool portG, bool old, bool wantDead) {
++    bool ok = true;
++    for (int first = 0; first < np; first++) {
++        pipes = np; Prog a; rec = &a; ran = 0;
++        if (old) { L(PANEL); deliver(3); U(PANEL); }
++        else XeArmGates<Loop, Owner, int>::run(sysG ? &sys : nullptr, &panel, portG ? &port : nullptr, &own, deliver, 3);
++        std::vector<Prog> t = { ws(first), a, work() }; St s; s.pc.assign(3, 0); for (int i = 0; i < LOCKS; i++) s.who[i] = -1, s.n[i] = 0;
++        seen.clear(); states = dead = 0; how.clear(); go(t, s);
++        const bool good = (dead != 0) == wantDead && ran == 1 && gotHow == 3; ok &= good;
++        printf("%s %-46s %s first: %ld states, %ld stuck\n%s", good ? "ok  " : "FAIL", name, first ? "HDMI" : "panel", states, dead, how.c_str());
++    }
++    return ok;
++}
++int main() {
++    bool ok = run("panel alone, order of 21/12", 1, false, false, true, false);
++    ok &= run("panel alone, xe_arm.h", 1, false, false, false, false);
++    ok &= run("panel and HDMI, order until now", 2, false, false, true, true);         // must get stuck, or the model is no use
++    ok &= run("panel and HDMI, xe_arm.h", 2, true, true, false, false);
++    // panel alone: exactly the locks of before
++    pipes = 1; Prog a, b; rec = &a; XeArmGates<Loop, Owner, int>::run(nullptr, &panel, nullptr, &own, deliver, 3); rec = &b; L(PANEL); deliver(3); U(PANEL);
++    ok &= a == b; printf("%s without the port the locks are those of before\n", a == b ? "ok  " : "FAIL");
++    // who gets a pipe
++    const bool w = xeArmMay(4, 0, false) && xeArmMay(4, 16, true) && !xeArmMay(3, 0, true) && !xeArmMay(3, 16, false) && !xeArmMay(3, 8, true) && xeArmMay(3, 16, true) && xeArmMay(3, 24, true);
++    ok &= w; printf("%s the panel first, the port only when it is open\n", w ? "ok  " : "FAIL");
++    puts(ok ? "all right" : "FAILED"); return !ok;
++}
 diff --git a/g15/teste_d13.cpp b/g15/teste_d13.cpp
 new file mode 100644
 index 0000000..acd34fc
@@ -250,6 +325,35 @@ index 0000000..6223f49
 +        if (!c || c > 32) { CK(0, "count %u", c); break; } for (uint32_t j = 0; j < c; j++) if (q[j].ht <= q[j].hse - 1 || q[j].vt <= q[j].vse - 1 || q[j].hss < q[j].ha || q[j].khz > 340000) { CK(0, "mode"); i = 1 << 30; break; } if (i >= 1 << 30) break; }
 +    printf("%d checks, %d failed\n", checks, bad); return bad != 0;
 +}
+diff --git a/g15/teste_once.cpp b/g15/teste_once.cpp
+new file mode 100644
+index 0000000..9f9db0a
+--- /dev/null
++++ b/g15/teste_once.cpp
+@@ -0,0 +1,23 @@
++// The permission for one start (kexts/XeGfxIntelFB/xifb_once.h): g++ -std=c++17 -fsanitize=address,undefined g15/teste_once.cpp
++#include "../kexts/XeGfxIntelFB/xifb_once.h"
++#include <cstdio>
++#include <cstring>
++#include <string>
++static int bad, n;
++static XifbOnce ask(const std::string &v, uint64_t now, int64_t *age) { return xifbOnce((const uint8_t *)v.data(), (unsigned)v.size(), now, age); }
++static void ck(bool ok, const char *what) { n++; if (!ok) { bad++; printf("FAIL %s\n", what); } }
++int main() {
++    int64_t a; const uint64_t T = 1798462800; const std::string t = std::to_string(T);
++    ck(ask("", T, &a) == XIFB_ONCE_NONE, "empty"); ck(ask("0", T, &a) == XIFB_ONCE_NONE, "used up"); ck(ask(std::string("0\0", 2), T, &a) == XIFB_ONCE_NONE, "used up, with an end");
++    ck(ask(std::string(3, '\0'), T, &a) == XIFB_ONCE_NONE, "zeros"); ck(ask(t + '\0', T + 40, &a) == XIFB_ONCE_YES && a == 40, "with an end");
++    for (const char *s : { "1", "%00", "179846280", "17984628000", "17984628x0", "-179846280", "+179846280", " 179846280", "1798462800\n", "0x6b32a1b0", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" }) ck(ask(s, T, &a) == XIFB_ONCE_BAD, s);
++    for (int64_t d = -100000; d <= 100000; d++) { const XifbOnce w = ask(t, T + d, &a); ck(a == d && w == (d < 0 ? XIFB_ONCE_BAD : d <= XIFB_ONCE_S ? XIFB_ONCE_YES : XIFB_ONCE_LATE), "each second"); }
++    ck(ask(t, 0, &a) == XIFB_ONCE_BAD, "a clock at 1970"); ck(ask("9999999999", T, &a) == XIFB_ONCE_BAD, "far ahead");
++    // Starts that hang, and never write anything (the value stays): every wait from the restart to the first driver start, and
++    // from there to the next. No start later than the limit has the port, so it can hang only inside the limit
++    for (int first = 5; first <= 400; first += 5) for (int next = 5; next <= 400; next += 5) {
++        int hangs = 0; int64_t last = 0;
++        for (int64_t s = first; s < 5000; s += next) if (ask(t, T + s, &a) == XIFB_ONCE_YES) { hangs++; last = s; } else break;
++        ck(last <= XIFB_ONCE_S && hangs <= XIFB_ONCE_S / next + 1 && (first <= XIFB_ONCE_S || !hangs), "hung starts"); }
++    printf("permission: %d checks, %d wrong\n", n, bad); return bad != 0;
++}
 diff --git a/kexts/XeGfxAGDC/nvrm-agdc.cpp b/kexts/XeGfxAGDC/nvrm-agdc.cpp
 index ea32348..4dc0e22 100644
 --- a/kexts/XeGfxAGDC/nvrm-agdc.cpp
@@ -277,10 +381,20 @@ index ea32348..4dc0e22 100644
      for (unsigned i = n; i < kAgdcMaxFB; i++) if (tab[i]) {
          hole++; SCANLOG("slot %u (id %#llx) sits beyond a hole at slot %u: left out", i, (unsigned long long)tab[i]->getRegistryEntryID(), n);
 diff --git a/kexts/XeGfxAccel/accel/nvrm-accel.cpp b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
-index 5b7a5b9..364ac1a 100644
+index 5b7a5b9..f4f6ddb 100644
 --- a/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 +++ b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
-@@ -565,6 +565,7 @@ public:
+@@ -55,6 +55,9 @@ static bool xeaccel_verbose() { static int v = -1; if (v < 0) { int x = 0; v = P
+ #include <IOKit/IODeviceMemory.h>
+ #include "tahoe_fwd.h"   // macOS 26: inherited slots Apple no longer exports, forwarded through its vtables
+ #include "nvaccel_stubs.h"
++#ifdef NMX_XEGFX
++#include "xe_arm.h"
++#endif
+ #include "nvkms-kapi.h"
+ #include <sys/sysctl.h>
+ #include <libkern/OSAtomic.h>
+@@ -565,6 +568,7 @@ public:
  #endif
      IONotifier *fFBNote = nullptr;
      IONotifier *fIntelNote = nullptr;
@@ -288,7 +402,7 @@ index 5b7a5b9..364ac1a 100644
      IONotifier *fBootNote = nullptr;   // NMX_XEGFX: Apple's boot framebuffer on the iGPU
      static NVAccel *gAccel;
      IOService *fFB = nullptr;
-@@ -582,11 +583,14 @@ public:
+@@ -582,11 +586,14 @@ public:
  #ifdef NMX_XEGFX
          // the Intel panel is head 4 here, the slot the NVIDIA build gives another GPU's panel (the copy path); a boot
          // framebuffer on any other device is not ours
@@ -305,7 +419,7 @@ index 5b7a5b9..364ac1a 100644
  #endif
          const char *what = "kept";
          if (idx >= kNvMaxFB) what = "OUT OF RANGE -- this head will get no pipe";
-@@ -775,8 +779,16 @@ public:
+@@ -775,8 +782,20 @@ public:
      }
      unsigned registerPendingLocked(const char *why) {
          unsigned added = 0;
@@ -314,6 +428,10 @@ index 5b7a5b9..364ac1a 100644
 +            const unsigned i = 4 - k;
 +            IOService *fb = fFBs[i];
 +            if (!fb) continue;
++            if (i == 3) {                       // see xe_arm.h
++                OSObject *o = fb->copyProperty("IOFBUIScale"); const bool open = o != nullptr; if (o) o->release();
++                if (!xeArmMay(i, fFBRegistered, open)) { ALOG("  %s: the HDMI port is not open yet or the panel has no pipe: left out", why); continue; }
++            }
 +#else
          for (unsigned i = 0; i < kNvMaxFB; i++) {
              IOService *fb = fFBs[i];
@@ -322,7 +440,7 @@ index 5b7a5b9..364ac1a 100644
              if (!fb) {
                  // The Intel panel (index 4, NMIntelFB) does not wait for NVIDIA heads that never publish: a machine with one
                  // monitor publishes only head 0, and the walk stopped there, so the Intel head got no pipe (measured 10-10,
-@@ -787,6 +799,7 @@ public:
+@@ -787,6 +806,7 @@ public:
                           "this walk", why, i, gNvHeadsPublished);
                  break;
              }
@@ -330,7 +448,27 @@ index 5b7a5b9..364ac1a 100644
              if (fFBRegistered & (1u << i)) continue;
              if (i == 4 && !gNvIgpu) break;   // the Intel panel waits for debug.xeaccel_igpu=1
              // When the accelerator is up before WindowServer opens the framebuffer (a boot with no script), the family
-@@ -1187,6 +1200,11 @@ public:
+@@ -1041,16 +1061,14 @@ public:
+     // WindowServer takes them the other way round: IOFramebuffer::open() holds the gate and its notifications want the
+     // accelerator's lock. When the boot thread landed inside open(), both waited for each other and the boot stopped at the
+     // logo (2026-12-21). So the gate comes first here too.
+-    static IOReturn triggerGated(OSObject *, void *how, void *, void *, void *) {
+-        triggerLocked((int)(intptr_t)how);
+-        return kIOReturnSuccess;
+-    }
++    // With the HDMI port there is a second gate, and IOGraphics' system gate goes first: xe_arm.h.
+     static void triggerFromSysctl(int how) {
+         if (!gAccel) { ALOG("sysctl debug.xeaccelfb=%d but no NVAccel is running", how); return; }
+ #ifdef NMX_XEGFX
+         IOService *fb = gAccel->fFBs[4];
+         IOWorkLoop *wl = fb ? fb->getWorkLoop() : nullptr;
+-        if (wl) { wl->runAction(&NVAccel::triggerGated, fb, (void *)(intptr_t)how); return; }
++        IOFramebuffer *port = OSDynamicCast(IOFramebuffer, (OSObject *)gAccel->fFBs[3]);
++        if (wl) { XeArmGates<IOWorkLoop, OSObject, IOReturn>::run(port ? port->getGraphicsSystemWorkLoop() : nullptr, wl, port ? port->getWorkLoop() : nullptr, fb, &NVAccel::triggerLocked, how); return; }
+ #endif
+         triggerLocked(how);
+     }
+@@ -1187,6 +1205,11 @@ public:
                  fBootNote = addMatchingNotification(gIOFirstPublishNotification, bm, &NVAccel::fbPublished, this, nullptr, 0);
                  bm->release();
              }
@@ -342,7 +480,7 @@ index 5b7a5b9..364ac1a 100644
              OSDictionary *fbm = nullptr;
  #elif defined(NMX_ACCEL)
              // AMD/Intel: the Metal device is for apps; WindowServer draws into NMXGPU's framebuffer, and the plugin copies
-@@ -2001,7 +2019,8 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
+@@ -2001,7 +2024,8 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
  extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_tile_ok, sysctl__debug_xeaccel_iop_xe_tile_copied;
  extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
  extern struct sysctl_oid sysctl__debug_xeaccel_colour, sysctl__debug_xeaccel_colour_vid, sysctl__debug_xeaccel_colour_err, sysctl__debug_xeaccel_colour_dirty;
@@ -352,7 +490,7 @@ index 5b7a5b9..364ac1a 100644
  static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); boot-arg -xegfxnoflip starts with it off
  static void nvXeVblSysctls(void)
  {
-@@ -2092,23 +2111,34 @@ void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *ar
+@@ -2092,23 +2116,34 @@ void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *ar
  struct thread_call *thread_call_allocate(void (*func)(void *, void *), void *param0);
  int thread_call_enter(struct thread_call *call);
  }
@@ -395,7 +533,7 @@ index 5b7a5b9..364ac1a 100644
      IOLockUnlock(gXeSwapLock);
      return idle;
  }
-@@ -2208,30 +2238,30 @@ static unsigned nvXeTileCtl(unsigned id, unsigned op)
+@@ -2208,30 +2243,30 @@ static unsigned nvXeTileCtl(unsigned id, unsigned op)
  }
  SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileFlip, "Intel panel frames shown in X tiles");
  SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_copied, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileCopy, "X-tiled panel frames put back in rows and copied instead");
@@ -435,7 +573,7 @@ index 5b7a5b9..364ac1a 100644
      else if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
      else {
          const size_t row = ((pitch < q.pitch) ? pitch : q.pitch) & ~3u;
-@@ -2370,10 +2400,6 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LO
+@@ -2370,10 +2405,6 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LO
  // Only the swap worker touches this state, and performTransaction only once the worker is idle.
  static SInt64 gCntXeFlipOk, gCntXeFlipFallback, gCntXeFlipBusy;
  static int gXeFlipUs, gXeFlipUsMax;
@@ -446,7 +584,7 @@ index 5b7a5b9..364ac1a 100644
  static unsigned long long gXeFlipTick;
  static unsigned gXeFlipLogs;
  #define nvXeFlipLog(...) do { if (gXeFlipLogs < 32) { gXeFlipLogs++; ALOG(__VA_ARGS__); } } while (0)
-@@ -2392,44 +2418,68 @@ static bool nvXeFlipLive(IOService *fb)
+@@ -2392,44 +2423,68 @@ static bool nvXeFlipLive(IOService *fb)
      if (sym) sym->release();
      return live != 0;
  }
@@ -533,7 +671,7 @@ index 5b7a5b9..364ac1a 100644
      const unsigned id = (unsigned)s->getSurfaceID();
      IOMemoryDescriptor *md = s->getMemoryDescriptor();
      const unsigned n = (unsigned)(((uint64_t)h * pitch + 4095) >> 12);
-@@ -2457,16 +2507,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
+@@ -2457,16 +2512,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
          return -1;
      }
      md->retain(); ((OSObject *)s)->retain();
@@ -554,7 +692,7 @@ index 5b7a5b9..364ac1a 100644
      NVAccel *a = NVAccel::gAccel;
      if (!gIopXeFlip || __atomic_load_n(&gXeFlipTestState, __ATOMIC_ACQUIRE) || !a) return 2;
      if (s->getPixelFormat() != 0x42475241u || (pitch & 63)) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
-@@ -2475,31 +2525,32 @@ static int nvXeFlipFrame(void)
+@@ -2475,31 +2530,32 @@ static int nvXeFlipFrame(void)
      q.version = NVRM_VRAM_ABI_VERSION;
      if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || w != q.width || h != q.height) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
      if (!nvXeSwapWaitGpu(s)) return 1;
@@ -595,7 +733,7 @@ index 5b7a5b9..364ac1a 100644
      const SInt64 n = OSAddAtomic64(1, &gCntXeFlipOk);
      if (n < 3 || n == 600) ALOG("iop: xe flip #%lld: surface %u on the panel in %d us%s", (long long)n + 1, (unsigned)s->getSurfaceID(), gXeFlipUs, live ? "" : " (not live yet)");
      return 0;
-@@ -2562,24 +2613,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
+@@ -2562,24 +2618,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
      if (logs < 12) { logs++; ALOG("iop: colour bits %#x: linearization %u, gamma %u (first %08x last %08x), matrix %08x %08x %08x / %08x %08x %08x / %08x %08x %08x + %08x %08x %08x -> 0x%x", d,
          c->preN, c->postN, c->postN ? c->post[0][1] : 0, c->postN ? c->post[c->postN - 1][1] : 0, c->m[0], c->m[1], c->m[2], c->m[4], c->m[5], c->m[6], c->m[8], c->m[9], c->m[10], c->m[3], c->m[7], c->m[11], (unsigned)r); }
  }
@@ -631,7 +769,7 @@ index 5b7a5b9..364ac1a 100644
      IOLockUnlock(gXeSwapLock);
      _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(pipe, nullptr);
      ((OSObject *)s)->release(); fb->release(); pipe->release();
-@@ -2588,14 +2640,15 @@ static void nvXeSwapRun(void *, void *)
+@@ -2588,14 +2645,15 @@ static void nvXeSwapRun(void *, void *)
  // and performTransaction waits for the worker before it maps one.
  static bool nvXeSwapStart(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch, unsigned turn)
  {
@@ -654,7 +792,7 @@ index 5b7a5b9..364ac1a 100644
      return true;
  }
  #endif
-@@ -2633,12 +2686,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2633,12 +2691,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
      }
  
  #ifdef NMX_XEGFX
@@ -669,7 +807,7 @@ index 5b7a5b9..364ac1a 100644
  #else
      const bool worker = false;
  #endif
-@@ -2676,7 +2729,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2676,7 +2734,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
          if (!worker) {
              // a copied frame is read here, so its GPU work must be done first
  #ifdef NMX_XEGFX
@@ -678,7 +816,7 @@ index 5b7a5b9..364ac1a 100644
  #endif
              nvSurfWaitReady(s->getSurfaceID());
              if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
-@@ -2712,7 +2765,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2712,7 +2770,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
  
      nvAccelIopHome(fb, head);
  #ifdef NMX_XEGFX
@@ -687,6 +825,39 @@ index 5b7a5b9..364ac1a 100644
  #endif
      const unsigned words = (((pitch < q.pitch) ? pitch : q.pitch) & ~3u) / 4;
      const unsigned spr = pitch / 4, dpr = q.pitch / 4;
+diff --git a/kexts/XeGfxAccel/accel/xe_arm.h b/kexts/XeGfxAccel/accel/xe_arm.h
+new file mode 100644
+index 0000000..8cc4787
+--- /dev/null
++++ b/kexts/XeGfxAccel/accel/xe_arm.h
+@@ -0,0 +1,27 @@
++// The order of the locks when XeGfx arms the display pipes, apart from the kernel so that g15/teste_arm.cpp can run it.
++//
++// Arming delivers a mode change: it takes the accelerator's lock and then, for each pipe, the lock (gate) of that pipe's
++// framebuffer. WindowServer opens a framebuffer the other way round: IOGraphics' system gate, the framebuffer's gate, then the
++// accelerator's lock. With one framebuffer its gate first is enough (2026-12-21). With a second one (the HDMI port) the other
++// framebuffer's gate was still taken last, and a start could stop there. IOGraphics takes its system gate around every open and
++// around every walk over the framebuffers, so with two of them that gate comes first here as well, then each framebuffer's.
++// Without a second framebuffer nothing changes: the panel's gate alone, as before.
++#pragma once
++template <class Loop, class Owner, class Ret> struct XeArmGates {
++    Loop *gate[3]; unsigned n; Owner *owner; void (*fn)(int); int how;
++    static Ret step(Owner *, void *me_, void *i_, void *, void *) {
++        XeArmGates *me = (XeArmGates *)me_; const unsigned long i = (unsigned long)i_;
++        if (i >= me->n) { me->fn(me->how); return Ret(0); }
++        return me->gate[i]->runAction(&XeArmGates::step, me->owner, me, (void *)(i + 1), nullptr, nullptr);
++    }
++    static void run(Loop *sys, Loop *panel, Loop *port, Owner *owner, void (*fn)(int), int how) {
++        XeArmGates a = { { nullptr, nullptr, nullptr }, 0, owner, fn, how };
++        if (port && port != panel && sys) a.gate[a.n++] = sys;
++        if (panel) a.gate[a.n++] = panel;
++        if (port && port != panel && sys) a.gate[a.n++] = port;
++        step(owner, &a, nullptr, nullptr, nullptr);
++    }
++};
++// Which of the two gets a pipe in this walk. The HDMI port (3) only after the panel (4) has one, so that it can never be the one
++// that marks the accelerator armed, and only once WindowServer has opened it.
++static inline bool xeArmMay(unsigned head, unsigned registered, bool open) { return head != 3 || ((registered & (1u << 4)) && open); }
 diff --git a/kexts/XeGfxIntelFB/Info.plist b/kexts/XeGfxIntelFB/Info.plist
 index 591115d..9ac1bd7 100644
 --- a/kexts/XeGfxIntelFB/Info.plist
@@ -1540,7 +1711,7 @@ index 0000000..1307763
 +0x4010004,0xfffffffe,0x5f084,
 +};
 diff --git a/kexts/XeGfxIntelFB/intelfb.cpp b/kexts/XeGfxIntelFB/intelfb.cpp
-index 479a944..9679ee0 100644
+index 479a944..c6830fd 100644
 --- a/kexts/XeGfxIntelFB/intelfb.cpp
 +++ b/kexts/XeGfxIntelFB/intelfb.cpp
 @@ -32,6 +32,7 @@ static const char *xifbModelName(uint16_t dev)
@@ -1592,21 +1763,23 @@ index 479a944..9679ee0 100644
      return nullptr;
  }
  #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
-@@ -523,8 +535,13 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
+@@ -523,8 +535,15 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
  };
  #define XIFB_SLEEP_N (sizeof kXifbSleepRegs / sizeof kXifbSleepRegs[0])
  
 +class XeGfxIntelFramebuffer; class XeGfxIntelHDMIFramebuffer;
++void xifbHdmiStart(XeGfxIntelFramebuffer *main);    // the same at start, with a permission for this one start: xifb_once.h
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main);   // the HDMI port as a second screen, on request: xifb_hdmi_fb.h
 +int xifbHdmiState();
 +void xifbHdmiCoreDown();
  class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      OSDeclareDefaultStructors(XeGfxIntelFramebuffer)
 +    friend class XeGfxIntelHDMIFramebuffer;
++    volatile bool fUp = false;                       // IOFramebuffer's own start is done
      uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0, fMmW = 0, fMmH = 0;
      IOMemoryMap *fMmio = nullptr; volatile uint32_t *fR = nullptr;
      IOBufferMemoryDescriptor *fCurMem = nullptr; IOMemoryMap *fCurMap = nullptr; uint32_t *fCurKva = nullptr;
-@@ -704,6 +721,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -704,6 +723,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      // --- screen power (see XIFB_PW_WM) ---
      uint32_t fCurBlocks = 32, fLat[XIFB_WM_LEVELS] = {}, fSagvUs = 0, fWmP[XIFB_WM_LEVELS] = {}, fWmC[XIFB_WM_LEVELS] = {}, fWmFw[XIFB_WM_LEVELS] = {};
      unsigned fWmLevels = 0, fWmTop = 0;          // levels this display has; the highest usable one, 0 for none
@@ -1614,7 +1787,7 @@ index 479a944..9679ee0 100644
      uint32_t fPower = 0, fFwClkreq = 0, fFwDcpr2 = 0;
      IOLock *fPowerLock = nullptr;
      static XeGfxIntelFramebuffer *gFb;
-@@ -732,7 +750,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -732,7 +752,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
              !(fWmFw[0] & (1u << 31))) return;
          const uint32_t khz = fT[NVK5_T_PCLK] / 1000, ht = fT[NVK5_T_HTOT];
          uint32_t cur = 32;
@@ -1624,7 +1797,7 @@ index 479a944..9679ee0 100644
              const XifbWm p = xifbWmLevel(w, ht, khz, fLat[i], max), c = xifbWmLevel(XIFB_CUR_DIM, ht, khz, fLat[i], max);
              const uint32_t share = c.need > cur ? c.need : cur;
              if (!p.need || !c.need || p.need + share > size) break;
-@@ -746,9 +766,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -746,9 +768,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
          if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
          if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
@@ -1638,7 +1811,7 @@ index 479a944..9679ee0 100644
          if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
          if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
          if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
-@@ -758,6 +780,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -758,6 +782,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
          // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
          if ((v & XIFB_PW_DC) && (!(v & XIFB_PW_PSR) || !(v & XIFB_PW_DMC) || !(v & XIFB_PW_WELLS))) return kIOReturnBadArgument;
@@ -1646,7 +1819,7 @@ index 479a944..9679ee0 100644
          IOLockLock(fPowerLock);
          IOReturn res = kIOReturnSuccess;
          // DC states off before anything else changes (i915 holds the DC_off well around display programming)
-@@ -776,7 +799,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -776,7 +801,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          }
          if ((v ^ fPower) & XIFB_PW_DMC) {
              if (v & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) { IOLockUnlock(fPowerLock); return kIOReturnError; } }
@@ -1655,7 +1828,7 @@ index 479a944..9679ee0 100644
          }
          // only the bits concerned, and back to what the firmware had in them
          if ((v ^ fPower) & XIFB_PW_MEMUP) wr(XIFB_CLKREQ, (rd(XIFB_CLKREQ) & ~2u) | (v & XIFB_PW_MEMUP ? 0 : fFwClkreq & 2u));
-@@ -806,6 +829,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -806,6 +831,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          if (!xifbDpcd(0x2009, &l, false)) l = 0;                   // DP_SYNCHRONIZATION_LATENCY_IN_SINK
          fPsrVer = v; fPsrCaps = c; fPsrTps3 = d & 0x40; fPsrSync = l & 0xf;
          if (!v) { fPsrErr = 3; return false; }
@@ -1667,7 +1840,7 @@ index 479a944..9679ee0 100644
          return true;
      }
      bool psrEnable() {
-@@ -818,6 +846,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -818,6 +848,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          b |= 0x01; if (!xifbDpcd(0x170, &b, true)) { fPsrErr = 4; return false; }
          // exits on memory-up, hotplug, LPSP and the sleep timer masked, as i915 does below display 20
          fPsrDbgFw = rd(XIFB_PSR_DBG); wr(XIFB_PSR_DBG, (1u << 28) | (1u << 27) | (1u << 26) | (1u << 25));
@@ -1675,7 +1848,7 @@ index 479a944..9679ee0 100644
          uint32_t idle = 6; if (fPsrSync + 1u > idle) idle = fPsrSync + 1u; if (idle > 15) idle = 15;
          // enable, max sleep 0x1f, CRC, TP1 and TP2/TP3 2500 us (i915's safest times), TP3 when the sink has it
          fPsrCtlSet = (1u << 31) | (0x1fu << 20) | (1u << 10) | (2u << 8) | (2u << 4) | idle | (fPsrTps3 ? 1u << 11 : 0);
-@@ -856,6 +885,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -856,6 +887,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          for (int i = 0; i < 2000 && (rd(XIFB_PSR_STATUS) >> 29); i++) IOSleep(1);   // back to idle (i915 waits 2 s)
          uint8_t z = 0; xifbDpcd(0x170, &z, true);
          if (fPsrDbgFw || fPsrCtlSet) wr(XIFB_PSR_DBG, fPsrDbgFw);
@@ -1683,7 +1856,7 @@ index 479a944..9679ee0 100644
      }
      // ---- DC5/DC6 (i915 gen9_set_dc_state / gen9_write_dc_state: the DMC may hold the old value, so rewrite until it sticks) ----
      bool dcSet(uint32_t st) {
-@@ -915,6 +945,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -915,6 +947,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
          if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
      }
@@ -1693,7 +1866,7 @@ index 479a944..9679ee0 100644
      // with fPowerLock held
      bool panelDown() {
          if (fPanelOff) return true;
-@@ -950,10 +983,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -950,10 +985,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          wr(0x164280, rd(0x164280) | (1u << 10));
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 31)); waitReg(pllEn(s.dpll), 1u << 30, 0, 5);
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 27)); waitReg(pllEn(s.dpll), 1u << 26, 0, 5);
@@ -1706,7 +1879,7 @@ index 479a944..9679ee0 100644
          XIFBLOG("panel: off in %u ms (pp %08x ddi %08x func %08x pll%u %08x, dpcd bw %02x lanes %02x rate %02x set %02x %02x %02x %02x)",
                  fPanelDownMs, s.pp, s.ddi, s.func, s.dpll, s.pll, fPnlDpcd[0], fPnlDpcd[1], fPnlDpcd[4], fPnlDpcd[5], fPnlDpcd[6],
                  fPnlDpcd[7], fPnlDpcd[8]);
-@@ -1009,6 +1043,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1009,6 +1045,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // AUX A and DDI A IO power wells requested by the driver (the WEX lesson: without AUX A power the sink is mute)
          wr(0x45444, rd(0x45444) | 2u); wr(0x45454, rd(0x45454) | 2u);
          waitReg(0x45444, 1u, 1u, 10); waitReg(0x45454, 1u, 1u, 10);
@@ -1714,7 +1887,7 @@ index 479a944..9679ee0 100644
          // PLL: power, settings, enable, lock (icl_pll_enable)
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 27));
          if (!waitReg(pllEn(s.dpll), 1u << 26, 1u << 26, 5)) fPanelErr = 2;
-@@ -1090,6 +1125,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1090,6 +1127,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void dc13Up() {
          Dc13Io io = { this };
          xifbDc13Up(io, fDc13); fDc9Err = fDc13.err; fDc9On = false; fDc13Pipe = true;
@@ -1722,7 +1895,7 @@ index 479a944..9679ee0 100644
          XIFBLOG("power: display core back from DC9 (display 13), wells %08x fuses %08x cdclk %08x/%08x dbuf %08x %08x %08x %08x, %u settings lost, err %x",
                  rd(0x45404), rd(XIFB_FUSE_STATUS), rd(0x46070), rd(0x46000), rd(0x45008), rd(0x44fe8), rd(0x44300), rd(0x44304), fDc13.lost, fDc9Err);
      }
-@@ -1141,6 +1177,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1141,6 +1179,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void refclkSet(bool on) {
          if (!fPowerLock) return;
          IOLockLock(fPowerLock);
@@ -1730,7 +1903,7 @@ index 479a944..9679ee0 100644
          if (on && !fRefclkSet && (fPower & XIFB_PW_DC9)) dc9Down();
          if (on && !fRefclkSet) {
              fRefclkSaved = rd(XIFB_SCHICKEN1);
-@@ -1334,6 +1371,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1334,6 +1373,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void wmWrite(uint32_t v) {
          unsigned top = v & XIFB_PW_WM ? fWmTop : 0;
          if (((v >> 8) & 15) && ((v >> 8) & 15) < top) top = (v >> 8) & 15;
@@ -1738,7 +1911,7 @@ index 479a944..9679ee0 100644
          IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
          for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_CUR_WM0 + 4 * i, i <= top ? fWmC[i] : 0);
          if (fCurDdb) wr(XIFB_CUR_BASE, rd(XIFB_CUR_BASE));
-@@ -1341,8 +1379,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1341,8 +1381,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
          IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
      }
@@ -1749,7 +1922,7 @@ index 479a944..9679ee0 100644
      int fDmcResult = -1;
      uint32_t fFwWells = 0;
      // --- black screen for a test (XIFB_PW_BLANK) ---
-@@ -1429,8 +1467,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1429,8 +1469,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                  rd(XIFB_CUR_BUF), rd(XIFB_DBUF_S0), rd(XIFB_DBUF_S1));
          return true;
      }
@@ -1767,7 +1940,7 @@ index 479a944..9679ee0 100644
          static const uint32_t trans[] = { 0x71008, 0x72008, 0x73008 };
          for (uint32_t t : trans) if (rd(t) & 0x80000000u) return false;
          for (int i = 4; i >= 1; i--) {
-@@ -1445,6 +1492,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1445,6 +1494,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      }
      // hsw_power_well_enable(): first to last, each after the previous gate's fuses, up to 20 ms for the well
      void wellsRestore() {
@@ -1780,7 +1953,7 @@ index 479a944..9679ee0 100644
          for (int i = 1; i <= 4; i++) {
              const uint32_t req = 2u << (2 * i);
              if (!(fFwWells & req) || (rd(XIFB_PWR_DRIVER) & req)) continue;
-@@ -1456,11 +1509,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1456,11 +1511,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          XIFBLOG("power: wells back as the firmware left them, driver %08x", rd(XIFB_PWR_DRIVER));
      }
      void dmcHandlersOff() {
@@ -1800,7 +1973,7 @@ index 479a944..9679ee0 100644
          if (rd(0x45504) & 3) return 1;                                  // DC_STATE_EN: DC5/DC6 on
          dmcHandlersOff();
          for (uint32_t i = 0; i < f->words; i++) wr(f->start + 4 * i, f->prog[i]);
-@@ -1484,7 +1545,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1484,7 +1547,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // display microcontroller: SSP/HTP are 0 when no firmware was loaded; DC_STATE_EN; DC5/DC6 entry counts (display 12)
          o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
                        rd(0x45504), fDmcResult);
@@ -1810,7 +1983,7 @@ index 479a944..9679ee0 100644
          o += snprintf(b + o, n - o, " | qgv global %08x dclk %u %u %u %u psf %08x request %03x reply %08x tries %d", fQgvGlobal, fQgvDclk[0],
                        fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
          o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
-@@ -1504,6 +1566,7 @@ public:
+@@ -1504,6 +1568,7 @@ public:
      static int panelTestCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
      static int gMuxBackS;
      static int muxCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
@@ -1818,7 +1991,7 @@ index 479a944..9679ee0 100644
      static int muxInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
      static int muxBackCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
  private:
-@@ -1681,7 +1744,7 @@ public:
+@@ -1681,7 +1746,7 @@ public:
          // nothing here touches the registers from now on: XeGfx may have asked for the PCI function in D3 (xegfxpm=2)
          if (ord == 0 && fDc9On && !fDc9Err && xgD3Down(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN, XG_D3_GPU))
              XIFBLOG("power: the GPU and the display are down, PCI function to D3");
@@ -1827,7 +2000,7 @@ index 479a944..9679ee0 100644
              IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
          }
          if (fMuxLock) IOLockUnlock(fMuxLock);
-@@ -1967,7 +2030,7 @@ private:
+@@ -1967,7 +2032,7 @@ private:
          }
          // a higher clock at the old voltage is not kept
          if (fCdErr == 4 && khz > was) { if (cdPll(wasRatio)) { wr(0x46000, wasCtl); fCdKhz = was; } }
@@ -1836,7 +2009,19 @@ index 479a944..9679ee0 100644
          if (!alreadyOff) panelUp();
          IOLockUnlock(fPowerLock);
          note("XeFBClock", "%u -> %u kHz, now %u, error %d (pll %08x ctl %08x)", was, khz, fCdKhz, fCdErr, rd(0x46070), rd(0x46000));
-@@ -2664,6 +2727,7 @@ public:
+@@ -2533,7 +2598,10 @@ public:
+         powerNote();
+         powerStart();
+         if (!fVblLock) fVblLock = IOLockAlloc();
+-        return IONDRVFramebuffer::start(provider);
++        xifbHdmiStart(this);                         // before the panel is published: nobody can open one without the other there
++        const bool up = IONDRVFramebuffer::start(provider);
++        fUp = up;
++        return up;
+     }
+     bool hasDDCConnect(IOIndex ci) override { return fMux.offline ? false : fEdidLen ? true : IONDRVFramebuffer::hasDDCConnect(ci); }
+     IOReturn getDDCBlock(IOIndex ci, UInt32 block, IOSelect type, IOOptionBits opt, UInt8 *data, IOByteCount *len) override {
+@@ -2664,6 +2732,7 @@ public:
  };
  
  OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
@@ -1844,7 +2029,7 @@ index 479a944..9679ee0 100644
  XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
  int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
  int XeGfxIntelFramebuffer::gScalerFix = 7;
-@@ -2744,7 +2808,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
+@@ -2744,7 +2813,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
              XeGfxIntelFramebuffer::muxInfoCtl, "A", "where the built-in panel is and how the last change went");
  int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
  {
@@ -1853,7 +2038,7 @@ index 479a944..9679ee0 100644
      b[0] = 0; if (gFb) gFb->powerInfo(b, n);
      const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
  }
-@@ -2775,6 +2839,19 @@ int XeGfxIntelFramebuffer::sleepInfoCtl(struct sysctl_oid *oidp, void *arg1, int
+@@ -2775,6 +2844,20 @@ int XeGfxIntelFramebuffer::sleepInfoCtl(struct sysctl_oid *oidp, void *arg1, int
  }
  SYSCTL_PROC(_debug, OID_AUTO, xefb_sleep_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
              XeGfxIntelFramebuffer::sleepInfoCtl, "A", "sleep diagnostic (-xefbsleep): display registers on the way down and up");
@@ -1862,6 +2047,7 @@ index 479a944..9679ee0 100644
 +    int v = xifbHdmiState(), e = sysctl_handle_int(oidp, &v, 0, req);
 +    if (e || !req->newptr) return e;
 +    if (v != 1) return EINVAL;                                       // off again with a restart
++    if (!gFb || !gFb->fUp) return EBUSY;
 +    static volatile SInt32 busy;
 +    if (!OSCompareAndSwap(0, 1, &busy)) return EBUSY;
 +    xifbHdmiCreate(gFb);
@@ -1873,7 +2059,7 @@ index 479a944..9679ee0 100644
  // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
  void XeGfxIntelFramebuffer::powerStart()
  {
-@@ -2791,6 +2868,7 @@ void XeGfxIntelFramebuffer::powerStart()
+@@ -2791,6 +2874,7 @@ void XeGfxIntelFramebuffer::powerStart()
      if (PE_parse_boot_argn("xeintelfbpipemisc", &misc, sizeof misc) && misc == 1 && miscCapable())
          if (IOLock *l = flipLock()) { IOLockLock(l); gPipeMisc = 1; miscWrite(); IOLockUnlock(l); }
      sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
@@ -2427,19 +2613,21 @@ index 0000000..9369199
 +#endif
 diff --git a/kexts/XeGfxIntelFB/xifb_hdmi_fb.h b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
 new file mode 100644
-index 0000000..7a456a7
+index 0000000..b2420c7
 --- /dev/null
 +++ b/kexts/XeGfxIntelFB/xifb_hdmi_fb.h
-@@ -0,0 +1,471 @@
+@@ -0,0 +1,504 @@
 +// The HDMI port as a second screen: an IOFramebuffer of its own on pipe B (the register work is in xifb_hdmi.h). Included
 +// by intelfb.cpp after XeGfxIntelFramebuffer, whose registers, power lock and memory latencies it uses.
 +//
-+// Nothing here runs by itself: the screen is made when debug.xefb_hdmi is set to 1 (hdmi/boot.sh does, counting starts on the
-+// disk first), and lasts until the next restart. WindowServer opens framebuffers only when it starts. A thread call looks at the plug once a second (the GPU's interrupt belongs to XeGfx) and tells
++// Nothing here runs by itself. The screen is made next to the panel, before anybody can open either, in a start that has a
++// permission (xifb_once.h), or later when debug.xefb_hdmi is set to 1, and lasts until the next restart. WindowServer opens
++// framebuffers only when it starts. A thread call looks at the plug once a second (the GPU's interrupt belongs to XeGfx) and tells
 +// IOGraphics when a display came or went. Frames arrive as on the built-in panel: XeGfxAccel maps WindowServer's surface in the
 +// GGTT and asks for a flip, or copies into the memory below.
 +#pragma once
 +#include "xifb_hdmi.h"
++#include "xifb_once.h"
 +#include "../XeGfxAccel/nvrm_vram_abi.h"
 +#include <IOKit/graphics/IOGraphicsInterfaceTypes.h>
 +#define XIFB_HDMI_MEM  (3840u * 2160u * 4u)
@@ -2732,6 +2920,15 @@ index 0000000..7a456a7
 +        return true;
 +    }
 +    // --- IOFramebuffer
++    // The panel first, whichever WindowServer asks for first: the accelerator family looks at every framebuffer of the GPU when
++    // one opens, and one that was never opened has no controller yet (the panel gets its own in open()). Called with IOGraphics'
++    // system gate held, as it opens dependent framebuffers itself; a framebuffer that is open already answers success at once
++    IOReturn open() override {
++        if (!fMain->fUp) { XIFBLOG("hdmi: asked for before the panel is there"); return kIOReturnNotReady; }
++        const IOReturn r = fMain->open();
++        if (r != kIOReturnSuccess) { XIFBLOG("hdmi: the panel does not open (%x), so neither does the port", r); return r; }
++        return IOFramebuffer::open();
++    }
 +    bool isConsoleDevice() override { return false; }
 +    // from open(), as IONDRVFramebuffer::initForPM: registered any earlier, IOFramebuffer::setPowerState finds no controller
 +    IOReturn enableController() override {
@@ -2899,6 +3096,57 @@ index 0000000..7a456a7
 +};
 +OSDefineMetaClassAndStructors(XeGfxIntelHDMIFramebuffer, IOFramebuffer)
 +XeGfxIntelHDMIFramebuffer *XeGfxIntelHDMIFramebuffer::gHdmi;
++// from the panel's start. Without a permission that is still good nothing at all happens here
++void xifbHdmiStart(XeGfxIntelFramebuffer *main)
++{
++    IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
++    OSObject *v = o->copyProperty(XIFB_ONCE_VAR); OSData *d = OSDynamicCast(OSData, v); OSString *s = OSDynamicCast(OSString, v);
++    const uint8_t *p = d ? (const uint8_t *)d->getBytesNoCopy() : s ? (const uint8_t *)s->getCStringNoCopy() : nullptr;
++    clock_sec_t now = 0; clock_usec_t us = 0; clock_get_calendar_microtime(&now, &us);
++    int64_t age = 0; const XifbOnce w = p ? xifbOnce(p, d ? d->getLength() : s->getLength(), now, &age) : XIFB_ONCE_NONE;
++    if (v) v->release();
++    if (w != XIFB_ONCE_NONE) {
++        if (OSData *z = OSData::withBytes("0", 1)) { o->setProperty(XIFB_ONCE_VAR, z); z->release(); }   // used up. Tidiness: the time is what counts
++        char b[96]; snprintf(b, sizeof b, "%s, %lld s old, limit %d", w == XIFB_ONCE_YES ? "used" : w == XIFB_ONCE_LATE ? "too late" : "not readable", (long long)age, XIFB_ONCE_S);
++        main->setProperty("XeHDMIPermission", b); XIFBLOG("hdmi: permission for this start: %s", b);
++    }
++    o->release();
++    if (w != XIFB_ONCE_YES) return;
++    XeGfxIntelHDMIFramebuffer::create(main);
++    // its matching runs on another thread; the panel follows when that is done, 200 ms at most
++    XeGfxIntelHDMIFramebuffer *h = XeGfxIntelHDMIFramebuffer::gHdmi; int i = 0;
++    for (; h && i < 20 && !(h->getState() & kIOServiceMatchedState); i++) IOSleep(10);
++    XIFBLOG("hdmi: %s, after %d ms", h ? "made before the panel" : "NOT made", i * 10);
++}
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main) { XeGfxIntelHDMIFramebuffer::create(main); }
 +int xifbHdmiState() { return XeGfxIntelHDMIFramebuffer::state(); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }
+diff --git a/kexts/XeGfxIntelFB/xifb_once.h b/kexts/XeGfxIntelFB/xifb_once.h
+new file mode 100644
+index 0000000..2e2f2ab
+--- /dev/null
++++ b/kexts/XeGfxIntelFB/xifb_once.h
+@@ -0,0 +1,23 @@
++// The permission for one start with the HDMI port, apart from the kernel so that g15/teste_once.cpp can run it.
++//
++// "XeGfx HDMI" writes the time (seconds since 1970, as digits) into NVRAM right before it restarts the Mac. A start uses it only
++// in the XIFB_ONCE_S seconds after that. So a start that hangs does not come back: by the next one the permission has run out by
++// itself. Nothing has to be written during the bad start for that, and on 27/12 a value written in a start that hung was gone.
++#pragma once
++#include <stdint.h>
++#define XIFB_ONCE_VAR "xegfx-hdmi-once"
++#define XIFB_ONCE_S   180
++enum XifbOnce { XIFB_ONCE_NONE, XIFB_ONCE_YES, XIFB_ONCE_LATE, XIFB_ONCE_BAD };
++// p, n: the value (it may end in a 0); now: the clock; *age: seconds since it was written
++static inline XifbOnce xifbOnce(const uint8_t *p, unsigned n, uint64_t now, int64_t *age)
++{
++    *age = 0;
++    while (n && !p[n - 1]) n--;
++    if (!n || (n == 1 && p[0] == '0')) return XIFB_ONCE_NONE;
++    if (n != 10) return XIFB_ONCE_BAD;                         // 2001 to 2286
++    uint64_t t = 0;
++    for (unsigned i = 0; i < n; i++) { if (p[i] < '0' || p[i] > '9') return XIFB_ONCE_BAD; t = t * 10 + (p[i] - '0'); }
++    *age = (int64_t)now - (int64_t)t;
++    if (*age < 0) return XIFB_ONCE_BAD;                        // written later than now: the clock was changed
++    return *age <= XIFB_ONCE_S ? XIFB_ONCE_YES : XIFB_ONCE_LATE;
++}
