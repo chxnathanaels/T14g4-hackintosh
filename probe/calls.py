@@ -29,7 +29,7 @@ S=syms(ent[K][1]); al=dict(S)
 for k in ('com.apple.iokit.IOGraphicsFamily',):
     if k in ent: al.update(syms(ent[k][1]))
 print(len(S),'symbols')
-A=sorted(S); md=capstone.Cs(capstone.CS_ARCH_X86,capstone.CS_MODE_64)
+A=sorted(S); md=capstone.Cs(capstone.CS_ARCH_X86,capstone.CS_MODE_64); md.detail=True
 def cstr(va):
     o=off(va)
     if o is None: return
