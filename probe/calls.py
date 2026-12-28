@@ -52,3 +52,25 @@ for a in want:
             q=cstr(t) if x.mnemonic=='lea' else None
             print('  +%x %s %s'%(x.address-a,x.mnemonic,repr(q) if q else al.get(t) or x.op_str))
         elif x.mnemonic[0]=='j' or x.mnemonic in('test','cmp'): print('  +%x %s %s'%(x.address-a,x.mnemonic,x.op_str))
+
+print('\nFULL')
+for n in ('__ZN21IOAccelDisplayMachine5startEP11IOPCIDevice','__ZN21IOAccelDisplayMachine17found_framebufferEP13IOFramebuffer'):
+    a=[k for k in A if S[k]==n][0]; i=bisect.bisect(A,a); o=off(a)
+    for x in md.disasm(f[o:o+A[i]-a],a): print('  +%x %s %s'%(x.address-a,x.mnemonic,x.op_str))
+def ptr(va):
+    v=struct.unpack_from('<Q',f,off(va))[0]; t=v&0x3fffffff; return al.get(base+t) or al.get(t) or hex(v)
+G={}
+for k in ent: 
+    try: G.update(syms(ent[k][1]))
+    except Exception: pass
+al.update(G)
+print(hex(base))
+
+# every place in the family that uses the IOFramebuffer notification or found_framebuffer's slot
+for a,b in zip(A,A[1:]):
+    if b-a>0x4000 or not S[a].startswith('__ZN'): continue
+    o=off(a)
+    if o is None or not any(w in S[a] for w in ('Framebuffer','framebuffer','Display','GraphicsAccelerator2')): continue
+    hit=[x for x in md.disasm(f[o:o+b-a],a) if x.mnemonic in('call','jmp') and '+ 0x8d8]' in x.op_str or x.mnemonic=='call' and x.op_str.startswith('0x') and al.get(int(x.op_str,16))=='__ZN21IOAccelDisplayMachine17found_framebufferEP13IOFramebuffer']
+    if hit: print('uses 8d8:',S[a],[hex(h.address-a) for h in hit])
+print([v for v in S.values() if 'otif' in v][:60])
