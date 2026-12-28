@@ -53,24 +53,26 @@ for a in want:
             print('  +%x %s %s'%(x.address-a,x.mnemonic,repr(q) if q else al.get(t) or x.op_str))
         elif x.mnemonic[0]=='j' or x.mnemonic in('test','cmp'): print('  +%x %s %s'%(x.address-a,x.mnemonic,x.op_str))
 
-print('\nFULL')
-for n in ('__ZN21IOAccelDisplayMachine5startEP11IOPCIDevice','__ZN21IOAccelDisplayMachine17found_framebufferEP13IOFramebuffer'):
-    a=[k for k in A if S[k]==n][0]; i=bisect.bisect(A,a); o=off(a)
-    for x in md.disasm(f[o:o+A[i]-a],a): print('  +%x %s %s'%(x.address-a,x.mnemonic,x.op_str))
-def ptr(va):
-    v=struct.unpack_from('<Q',f,off(va))[0]; t=v&0x3fffffff; return al.get(base+t) or al.get(t) or hex(v)
-G={}
-for k in ent: 
-    try: G.update(syms(ent[k][1]))
-    except Exception: pass
-al.update(G)
-print(hex(base))
 
-# every place in the family that uses the IOFramebuffer notification or found_framebuffer's slot
-for a,b in zip(A,A[1:]):
-    if b-a>0x4000 or not S[a].startswith('__ZN'): continue
-    o=off(a)
-    if o is None or not any(w in S[a] for w in ('Framebuffer','framebuffer','Display','GraphicsAccelerator2')): continue
-    hit=[x for x in md.disasm(f[o:o+b-a],a) if x.mnemonic in('call','jmp') and '+ 0x8d8]' in x.op_str or x.mnemonic=='call' and x.op_str.startswith('0x') and al.get(int(x.op_str,16))=='__ZN21IOAccelDisplayMachine17found_framebufferEP13IOFramebuffer']
-    if hit: print('uses 8d8:',S[a],[hex(h.address-a) for h in hit])
-print([v for v in S.values() if 'otif' in v][:60])
+print('\nFULL')
+def dump(n,full):
+    a=[k for k in A if S[k]==n]
+    if not a: print('no',n); return
+    a=a[0]; i=bisect.bisect(A,a); o=off(a); print('\n==',n)
+    for x in md.disasm(f[o:o+A[i]-a],a):
+        if full or x.mnemonic in('call','jmp','je','jne','test','cmp'):
+            t=''
+            if x.op_str.startswith('0x'): t=al.get(int(x.op_str,16),'')
+            print('  +%x %s %s %s'%(x.address-a,x.mnemonic,x.op_str,t))
+dump('__ZN22IOGraphicsAccelerator212requestProbeEj',True)
+V={}
+for k in A:
+    if S[k].startswith('__ZTV') and ('IOAccelDisplayMachine' in S[k] or 'IOGraphicsAccelerator2' in S[k] and '9MetaClass' not in S[k] or S[k]=='__ZTV18IOAccelDisplayPipe'):
+        o=off(k); print(S[k])
+        for j in range(2,340):
+            v=struct.unpack_from('<Q',f,o+8*j)[0]&0x3fffffff
+            for c in (v,base+v):
+                if c in al: print('   %x %s'%(8*(j-2),al[c])) if 8*(j-2)>=0x840 or 'Client' in al[c] or 'getChildIterator' in al[c] or 'Category' in al[c] else None; break
+print([S[k] for k in A if 'IOAccelDisplayPipe' in S[k] and 'Transaction' not in S[k] and 'UserClient' not in S[k]])
+for k in A:
+    if S[k].startswith('__ZN18IOAccelDisplayPipe') and any(w in S[k] for w in ('4init','5start','display_mode','framebuffer','otification','cache')): dump(S[k],False)
