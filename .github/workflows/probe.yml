@@ -1,0 +1,12 @@
+name: probe
+on: {push: {branches: [xegfx-hdmi2-probe]}}
+permissions: {contents: read}
+jobs:
+  p:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sw_vers; pip3 install --break-system-packages -q capstone; ls -la /System/Library/KernelCollections
+          for k in System Boot; do python3 probe/calls.py /System/Library/KernelCollections/${k}KernelExtensions.kc || true; done
