@@ -22,9 +22,10 @@ put() { # last: only the start-up job and its folder; first: all the others
     else [ ! -e "$live" ] || mv "$live" "$OUT/$n.$RANDOM$RANDOM" || bad=1; fi
   done <"$O/list"
 }
+whole() { if command -v cmp >/dev/null 2>&1; then cmp -s "$1" "$2"; else [ "$(wc -c <"$1")" = "$(wc -c <"$2")" ]; fi; }   # Recovery has few tools
 half() { echo "Not everything could be put back. Run this again."; sync; exit 1; }
 put first; [ $bad = 0 ] || half
-cp -p "$O/aux.kc" "$KC.t14" && cmp -s "$O/aux.kc" "$KC.t14" && mv -f "$KC.t14" "$KC" || half
+cp -p "$O/aux.kc" "$KC.t14" && whole "$O/aux.kc" "$KC.t14" && mv -f "$KC.t14" "$KC" || half
 sync; put last; [ $bad = 0 ] || half                                # until here the next start would try again
 mv "$O" "$V/before.used.$RANDOM$RANDOM"; for f in trial build; do [ ! -e "$V/$f" ] || mv "$V/$f" "$OUT/$f.$RANDOM$RANDOM"; done
 sync; echo "The version from before is back."
