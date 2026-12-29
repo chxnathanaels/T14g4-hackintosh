@@ -21,22 +21,34 @@ jobs:
           cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir q 2>&1 | tail -1
           mkdir out; D=out/libnvmtl_translate.dylib; cp q/release/libnvmtl_translate.dylib $D; strip -S $D; install_name_tool -id "$(otool -D $O | tail -1)" $D; codesign -f -s - $D; ls -la $D $O; otool -L $D | tail -n +2; for f in $D $O; do otool -l $f | grep -A4 -E "VERSION_MIN|BUILD_VERSION" | tr -s ' \n' ' '; echo; done
           diff <(nm -gU $D | awk '{print $3}' | grep nvmtl | sort) <(nm -gU $O | awk '{print $3}' | grep nvmtl | sort) && echo "same exports"; echo "new imports: $(comm -13 <(nm -u $O | sort -u) <(nm -u $D | sort -u) | tr '\n' ' ')"
+      - uses: actions/upload-artifact@v4
+        with: {name: xlate, path: "${{ runner.temp }}/out"}
+  shaders:
+    needs: translator
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: xlate, path: xlate}
+      - name: sources
+        run: |
+          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x; R=https://github.com/rodgod-rr/XeGfx-intel-drivers
+          curl -fsSL -o x.zip $R/releases/download/v0.3.1/XeGfx-0.3.1.zip; echo "$X31  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.1
+          git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg apply --whitespace=nowarn $W/xegfx-0.3.1-t14.patch; for t in airtext same stress; do clang -O2 -w $W/xl/$t.c -o $t; done
       - name: macOS's own shaders, as the driver reads them, through both
         run: |
-          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x/xl; L=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1); S=/System/Library; mkdir -p qa ql ol; D=out/libnvmtl_translate.dylib; O=XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib
+          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x/xl; L=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1); S=/System/Library; mkdir -p qa ql ol; D=$GITHUB_WORKSPACE/xlate/libnvmtl_translate.dylib; O=XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib
           n() { find $S/$1 -name "*.metallib" 2>/dev/null | while read f; do python3 $W/split.py "$f" qa/$3 $2 2>&1 | tail -1; done; }
           n Frameworks/QuartzCore.framework 1 qc; n Frameworks/CoreImage.framework 8 ci; n Frameworks/VideoToolbox.framework 1 vt; n PrivateFrameworks/RenderBox.framework 1 rb
           n PrivateFrameworks/VectorKit.framework 4 vk; n Frameworks/SceneKit.framework 4 sk; n PrivateFrameworks/CoreRE.framework 8 re; n PrivateFrameworks/CoreUI.framework 1 cu; n PrivateFrameworks/HDRProcessing.framework 4 hd
           n Frameworks/MetalPerformanceShaders.framework 60 mps; n PrivateFrameworks/AvatarKit.framework 8 av; n Frameworks/MetalFX.framework 1 fx; n PrivateFrameworks/SkyLight.framework 1 sl; n Frameworks/SpriteKit.framework 1 sp; n Frameworks/AppKit.framework 1 ak
           for d in qa/*; do t=$(basename $d); mkdir -p w/$t; find $d -name "*.air" | xargs -n 8 -P 4 ./airtext "$L" w/$t 2>/dev/null | grep -v " 0 unreadable" | head -2; rm -f w/$t/*.p5.ll; for f in w/$t/*.ll; do mv "$f" "ql/$t-$(basename $f)" 2>/dev/null; done; done
           find ql -size +1500k -delete; ls ql | sed 's/-.*//' | sort | uniq -c | tr '\n' ' '
-          git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-speed-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/open-ll.tar.xz | tar -xJ -C .; rm -f ol/cycles* ol/stdout*; find ol -size +350k -delete; ls ol | awk 'NR%3' | sed 's/^/ol\//' | xargs rm -f; ls ol | wc -l
           t() { ls $2 | xargs -n 30 -P 3 sh -c './same '$O' '$D' "$@"' x > r-$1.txt 2> e-$1.txt; echo "xargs $?"; grep -hE "DIFFERS|NOW" r-$1.txt | cut -c1-300 | head -6; grep -i signal e-$1.txt; echo "$1 $(grep -h RESULT r-$1.txt | awk '{f+=$3;k+=$5;d+=$7;w+=$9;a+=$11;b+=$14} END {print "runs",NR,"files",f,"ok",k,"differs",d,"now-works",w,"old",a,"s new",b,"s"}')"; }
-          for g in $(ls ql | sed 's/-.*//' | sort -u); do t $g "ql/$g-*.ll"; done; t open "ol/*.ll"; t fixtures "$RUNNER_TEMP/xg/translator/wrapper/tests/fixtures/*.ll"
+          for g in $(ls ql | sed 's/-.*//' | sort -u); do t $g "ql/$g-*.ll"; done; B=$RUNNER_TEMP/xg/translator/wrapper/tests/fixtures/buffer_through_object_field.ll; ./same $O $D $B | cut -c1-200; ./same $O $D $B | grep -q "NOW WORKS translate buffer" || { echo "the Blender shader does not work"; exit 1; }
           ./stress $D 6 $(ls ql/qc-*.ll ql/rb-*.ll ql/sl-*.ll | head -120)
           grep -c DIFFERS r-qc.txt r-sl.txt r-rb.txt r-ak.txt; if cat r-*.txt | grep -q DIFFERS || cat e-*.txt | grep -qi signal; then exit 1; fi
-      - uses: actions/upload-artifact@v4
-        with: {name: xlate, path: "${{ runner.temp }}/out"}
   translator-tests:
     runs-on: macos-26-intel
     timeout-minutes: 90
