@@ -22,7 +22,7 @@ new; : >$W/s/no; run; ok "refused: nothing changed" '[ $R = 1 ] && [ "$(v)" = "1
 rm $W/s/*; run; ok "no XeGfx: nothing changed" '[ $R = 1 ] && [ ! -e $L ]'
 new; run cek; ok "look only" '[ $R = 0 ] && [ "$(v)" = "16 1 256" ] && [ ! -e $L ]'
 if [ "$(uname)" = Darwin ]; then
-  printf 'int main(){volatile long x=0;for(;;)x++;}' >$W/m.c; mkdir $W/a; clang -o $W/a/Spotlight $W/m.c; cp $W/a/Spotlight $W/a/other; $W/a/Spotlight & p=$!; $W/a/other & q=$!; sleep 75
+  printf 'int main(){volatile long x=0;for(;;)x++;}' >$W/m.c; mkdir $W/a; clang -o $W/a/Spotlight $W/m.c; cp $W/a/Spotlight $W/a/other; $W/a/Spotlight & p=$!; $W/a/other & q=$!; sleep 90; ps -axo pid=,%cpu=,time=,comm= | grep "$W/a"
   new; run; sleep 1; ok "stuck Spotlight closed, another busy program left alone" '! kill -0 $p 2>/dev/null && kill -0 $q 2>/dev/null'; cat $W/o; kill $q
   new; launchctl bootstrap system $L && sleep 5; ok "real launchd job turns them off" '[ "$(v)" = "0 0 0" ]'; launchctl print system/local.t14.blok | grep -E "state|last exit"
   run balik; ok "back: launchd job gone" '! launchctl print system/local.t14.blok >/dev/null 2>&1 && [ "$(v)" = "16 1 256" ]'
