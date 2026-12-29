@@ -118,12 +118,14 @@ undo() {
   installed || stop "The new version is not installed, so there is nothing to undo."
   [ -s "$V/before/aux.kc" ] && [ -f "$V/before/list" ] || stop "The version from before is not there any more. Nothing was changed."
   confirmed || true
-  # the collection of then, made again: other kexts may have changed since
+  # a trial in the temporary folder first: other kexts may have changed since
   mkdir -p "$T/ext"; for i in "$EXT"/*.kext; do n=$(basename "$i" .kext); case " $KX " in *" $n "*) ;; *) ditto "$i" "$T/ext/$n.kext" || stop "Could not copy $n. Nothing was changed.";; esac; done
   n=0; while read -r i p; do n=$((n + 1)); case "$p" in *.kext) ditto "$V/before/$n" "$T/ext/$(basename "$p")" || ok=;; esac; done <"$V/before/list"
   [ -n "$ok" ] && own "$T/ext" && build "$T/ext" "$T/back.kc" || stop "The drivers from before do not go together any more. Nothing was changed."
-  auto=$(cat "$V/before/auto" 2>/dev/null); cp -p "$T/back.kc" "$V/before/aux.kc.new" && chown root:wheel "$V/before/aux.kc.new" && mv -f "$V/before/aux.kc.new" "$V/before/aux.kc" || stop "Nothing was changed."
+  auto=$(cat "$V/before/auto" 2>/dev/null)
   /bin/bash "$V/back.sh" || stop "Press Undo again."
+  # back.sh put the collection of then; this one also has the kexts that came since, each from where it is now
+  if build "$EXT" "$KC.t14-new"; then mv -f "$KC.t14-new" "$KC"; else [ ! -e "$KC.t14-new" ] || mv "$KC.t14-new" "$T/"; fi
   for p in "$V"/taken-out "$V"/before.used.*; do [ ! -e "$p" ] || mv "$p" "$T/"; done
   flag "${auto:-0}"; echo "XeGfx 0.3.0 is back, as it was. Restart your Mac now."
 }
