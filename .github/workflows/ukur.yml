@@ -23,4 +23,4 @@ jobs:
           while True:
               for x in b:
                   x[::4096]=b'x'*len(x[::4096]); time.sleep(0.02)" & fi
-          ls ql/*.ll | sort -R --random-source=/etc/services | head -900 | xargs ./tekan "$D" 45; echo "exit $?"; sysctl vm.swapusage; vm_stat | head -12
+          ls ql/*.ll | python3 -c "import sys,random; l=sys.stdin.read().split(); random.Random(7).shuffle(l); print('\n'.join(l[:900]))" > daftar; wc -l daftar; ./tekan "$D" 45 $(cat daftar); echo "exit $?"; sysctl vm.swapusage; vm_stat | head -12
