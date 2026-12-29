@@ -1,4 +1,4 @@
-name: measuring script on macOS
+name: where is it stuck
 on: {push: {branches: [xegfx-ukur]}}
 jobs:
   test:
@@ -6,8 +6,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sw_vers; bash --version | head -1; sudo bash ukur/tes-hemat.sh
       - run: |
-          sudo sysctl -n kern.bootsessionuuid
-          sudo powermetrics -n 1 -i 3000 --samplers cpu_power,tasks,interrupts > p.txt; grep -E "^Name|C-state|package power|Vector" p.txt | head -20
-          sudo sysctl kern.maxvnodes=1 ; echo "exit of a refused write: $?"
+          cd ukur/macet
+          clang -O2 -Wall -mmacosx-version-min=14.0 -o macet macet.c && codesign -s - -f macet
+          clang -O1 -g0 -fobjc-arc -framework Foundation -o com.apple.WebKit.GPU putar.m; ./com.apple.WebKit.GPU & sleep 2
+          time sudo bash ./cek-macet.sh; cut -c1-220 ~/Desktop/cek-macet.txt | head -150
+          kill -0 %1 && echo "still alive"
+          open -a Safari https://example.com; sleep 15; P=$(ps -Ao pid,comm | awk '$2 ~ /XPCServices\/com.apple.WebKit.GPU/ { print $1 }'); echo "real one: $P"; for p in $P; do sudo ./macet $p 10 | head -40; ps -p $p; done
+      - uses: actions/upload-artifact@v4
+        with: {name: macet, path: ukur/macet/macet}
+      - run: |
+          cd ukur/macet; git config user.name b; git config user.email b@localhost; git checkout -q --orphan out; git rm -rq --cached ../.. ; git add -f macet; git commit -qm built; git push -qf origin HEAD:xegfx-ukur-out
+    permissions: {contents: write}
