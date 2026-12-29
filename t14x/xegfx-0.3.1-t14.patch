@@ -3276,6 +3276,18 @@ index 0000000..12b93ad
 +    return origin < edge && size > edge - origin ? edge - origin : size;
 +}
 +#endif
+diff --git a/translator/translator/Cargo.lock b/translator/translator/Cargo.lock
+index 5db5a23..825022e 100644
+--- a/translator/translator/Cargo.lock
++++ b/translator/translator/Cargo.lock
+@@ -75,6 +75,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+ name = "metal2vulkan"
+ version = "0.1.0"
+ dependencies = [
++ "memchr",
+  "serde",
+  "serde_json",
+  "spirv",
 diff --git a/translator/translator/Cargo.toml b/translator/translator/Cargo.toml
 index 7b08374..a56287c 100644
 --- a/translator/translator/Cargo.toml
@@ -3553,6 +3565,352 @@ index 2bca21d..0e5f370 100644
      let fsucc: HashMap<String, Vec<String>> = cfg
          .successors
          .iter()
+diff --git a/translator/translator/src/native/emitter/functions.rs b/translator/translator/src/native/emitter/functions.rs
+index 2ab7902..86f2f90 100644
+--- a/translator/translator/src/native/emitter/functions.rs
++++ b/translator/translator/src/native/emitter/functions.rs
+@@ -3195,77 +3195,112 @@ fn resolve_inline_substitution(
+     Ok(replacement)
+ }
+ 
++/// Moves blocks until no block uses a value that a later one defines: the first block with such a use gets the earliest of
++/// those definitions placed before it, and so on.
++///
++/// Works on numbers. The version before this one built a table of every used name again for each block it moved, which made
++/// a large shader's order cost its size times the moves; Safari was seen inside that table for minutes. A move cannot
++/// give an earlier block a later definition, so the search goes on where the block was put instead of starting over.
+ fn reorder_forward_local_def_blocks(
+     body_blocks: &mut Vec<BodyBlock>,
+     defuse: &ReorderDefUse,
+ ) -> Result<(), String> {
+-    if body_blocks.len() <= 2 {
++    let count = body_blocks.len();
++    if count <= 2 {
+         return Ok(());
+     }
+ 
++    // blocks by their place at the start; two of one name share their definitions and uses, as the names say
++    let mut definers: HashMap<&str, Vec<u32>> = HashMap::default();
++    for (block, body) in body_blocks.iter().enumerate() {
++        for name in defuse.defs_by_block.get(&body.name).into_iter().flatten() {
++            definers.entry(name.as_str()).or_default().push(block as u32);
++        }
++    }
++    let needs: Vec<Vec<u32>> = body_blocks
++        .iter()
++        .map(|body| {
++            let mut from: Vec<u32> = defuse
++                .uses_by_block
++                .get(&body.name)
++                .into_iter()
++                .flatten()
++                .filter_map(|name| definers.get(name.as_str()))
++                .flatten()
++                .copied()
++                .collect();
++            from.sort_unstable();
++            from.dedup();
++            from
++        })
++        .collect();
++    drop(definers);
++    let mut name_ids: HashMap<&str, u64> = HashMap::default();
++    let names: Vec<u64> = body_blocks
++        .iter()
++        .map(|body| {
++            let next = name_ids.len() as u64;
++            *name_ids.entry(body.name.as_str()).or_insert(next)
++        })
++        .collect();
++    drop(name_ids);
++
++    let mut order: Vec<u32> = (0..count as u32).collect();
++    let mut place: Vec<u32> = order.clone();
++    // An order seen twice is a cycle. An order is known by the sum of one number per (place, name), 128 bits wide.
++    let mark = |at: usize, block: u32| -> u128 {
++        let mix = |mut x: u64| {
++            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++            x ^ (x >> 31)
++        };
++        let key = ((at as u64) << 32) | names[block as usize];
++        ((mix(key.wrapping_add(0x9e37_79b9_7f4a_7c15)) as u128) << 64)
++            | mix(key.wrapping_add(0x3c6e_f372_fe94_f82a)) as u128
++    };
++    let mut sum = order
++        .iter()
++        .enumerate()
++        .fold(0u128, |sum, (at, block)| sum.wrapping_add(mark(at, *block)));
+     let mut seen_orders = HashSet::default();
+-    let max_moves = body_blocks.len() * body_blocks.len();
+-    let mut moves = 0;
+-    loop {
+-        let order = body_blocks
++    seen_orders.insert(sum);
++    let max_moves = count * count;
++    let mut moves = 0usize;
++    let mut at = 1;
++    while at < count {
++        let first_later = needs[order[at] as usize]
+             .iter()
+-            .map(|block| block.name.clone())
+-            .collect::<Vec<_>>();
+-        if !seen_orders.insert(order) {
+-            return Err(format!(
+-                "native emitter: cyclic forward local block dependencies while reordering blocks after {moves} moves"
+-            ));
+-        }
+-
+-        let mut use_indices_by_name: HashMap<&str, Vec<usize>> = HashMap::default();
+-        for (idx, block) in body_blocks.iter().enumerate().skip(1) {
+-            if let Some(uses) = defuse.uses_by_block.get(&block.name) {
+-                for name in uses {
+-                    use_indices_by_name
+-                        .entry(name.as_str())
+-                        .or_default()
+-                        .push(idx);
+-                }
+-            }
++            .map(|definer| place[*definer as usize] as usize)
++            .filter(|definer| *definer > at)
++            .min();
++        let Some(from) = first_later else {
++            at += 1;
++            continue;
++        };
++        for (i, block) in order[at..=from].iter().enumerate() {
++            sum = sum.wrapping_sub(mark(at + i, *block));
+         }
+-        let mut first_forward_def_by_use_idx: Vec<Option<usize>> = vec![None; body_blocks.len()];
+-        for (def_idx, block) in body_blocks.iter().enumerate() {
+-            let Some(names) = defuse.defs_by_block.get(&block.name) else {
+-                continue;
+-            };
+-            for name in names {
+-                let Some(use_indices) = use_indices_by_name.get(name.as_str()) else {
+-                    continue;
+-                };
+-                for &use_idx in use_indices {
+-                    if def_idx > use_idx && first_forward_def_by_use_idx[use_idx].is_none() {
+-                        first_forward_def_by_use_idx[use_idx] = Some(def_idx);
+-                    }
+-                }
+-            }
++        order[at..=from].rotate_right(1);
++        for (i, block) in order[at..=from].iter().enumerate() {
++            sum = sum.wrapping_add(mark(at + i, *block));
++            place[*block as usize] = (at + i) as u32;
+         }
+-        let mut moved = false;
+-        if let Some((idx, def_idx)) = first_forward_def_by_use_idx
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .filter_map(|(idx, def_idx)| def_idx.map(|def_idx| (idx, def_idx)))
+-            .next()
+-        {
+-            let block = body_blocks.remove(def_idx);
+-            body_blocks.insert(idx, block);
+-            moves += 1;
+-            if moves > max_moves {
+-                return Err(format!(
+-                    "native emitter: forward local block reorder budget exceeded after {moves} moves"
+-                ));
+-            }
+-            moved = true;
++        moves += 1;
++        if moves > max_moves {
++            return Err(format!(
++                "native emitter: forward local block reorder budget exceeded after {moves} moves"
++            ));
+         }
+-        if !moved {
+-            break;
++        if !seen_orders.insert(sum) {
++            return Err(format!(
++                "native emitter: cyclic forward local block dependencies while reordering blocks after {moves} moves"
++            ));
+         }
+     }
++    if moves > 0 {
++        let mut taken: Vec<Option<BodyBlock>> = std::mem::take(body_blocks).into_iter().map(Some).collect();
++        body_blocks.extend(order.iter().filter_map(|block| taken[*block as usize].take()));
++    }
+     Ok(())
+ }
+ 
+@@ -3531,6 +3566,80 @@ mod tests {
+         }
+     }
+ 
++    fn reorder_by_names(
++        body_blocks: &mut Vec<BodyBlock>,
++        defuse: &ReorderDefUse,
++    ) -> Result<(), String> {
++        if body_blocks.len() <= 2 {
++            return Ok(());
++        }
++    
++        let mut seen_orders = HashSet::default();
++        let max_moves = body_blocks.len() * body_blocks.len();
++        let mut moves = 0;
++        loop {
++            let order = body_blocks
++                .iter()
++                .map(|block| block.name.clone())
++                .collect::<Vec<_>>();
++            if !seen_orders.insert(order) {
++                return Err(format!(
++                    "native emitter: cyclic forward local block dependencies while reordering blocks after {moves} moves"
++                ));
++            }
++    
++            let mut use_indices_by_name: HashMap<&str, Vec<usize>> = HashMap::default();
++            for (idx, block) in body_blocks.iter().enumerate().skip(1) {
++                if let Some(uses) = defuse.uses_by_block.get(&block.name) {
++                    for name in uses {
++                        use_indices_by_name
++                            .entry(name.as_str())
++                            .or_default()
++                            .push(idx);
++                    }
++                }
++            }
++            let mut first_forward_def_by_use_idx: Vec<Option<usize>> = vec![None; body_blocks.len()];
++            for (def_idx, block) in body_blocks.iter().enumerate() {
++                let Some(names) = defuse.defs_by_block.get(&block.name) else {
++                    continue;
++                };
++                for name in names {
++                    let Some(use_indices) = use_indices_by_name.get(name.as_str()) else {
++                        continue;
++                    };
++                    for &use_idx in use_indices {
++                        if def_idx > use_idx && first_forward_def_by_use_idx[use_idx].is_none() {
++                            first_forward_def_by_use_idx[use_idx] = Some(def_idx);
++                        }
++                    }
++                }
++            }
++            let mut moved = false;
++            if let Some((idx, def_idx)) = first_forward_def_by_use_idx
++                .iter()
++                .enumerate()
++                .skip(1)
++                .filter_map(|(idx, def_idx)| def_idx.map(|def_idx| (idx, def_idx)))
++                .next()
++            {
++                let block = body_blocks.remove(def_idx);
++                body_blocks.insert(idx, block);
++                moves += 1;
++                if moves > max_moves {
++                    return Err(format!(
++                        "native emitter: forward local block reorder budget exceeded after {moves} moves"
++                    ));
++                }
++                moved = true;
++            }
++            if !moved {
++                break;
++            }
++        }
++        Ok(())
++    }
++
+     fn reorder(blocks: &mut Vec<BodyBlock>) -> Result<(), String> {
+         let defuse = ReorderDefUse::from_blocks(blocks)?;
+         reorder_forward_local_def_blocks(blocks, &defuse)
+@@ -3588,6 +3697,90 @@ mod tests {
+         assert!(!typed_ssa_is_closed(&incomplete, &[]));
+     }
+ 
++    /// Every order, and every refusal with its text, is the one the name-by-name version gave.
++    #[test]
++    fn forward_local_reorder_answers_as_the_version_by_names() {
++        let mut state = 0x1234_5678_9abc_def1u64;
++        let mut roll = |n: usize| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state % n as u64) as usize
++        };
++        let (mut moved, mut refused) = (0, 0);
++        for round in 0..60_000 {
++            let count = 1 + roll(if round % 10 == 0 { 24 } else { 9 });
++            let shared_names = roll(12) == 0;
++            let blocks: Vec<BodyBlock> = (0..count)
++                .map(|i| BodyBlock {
++                    name: format!("%b{}", if shared_names { roll(count) } else { i }),
++                    role: crate::native::cfg::BlockRole::Normal,
++                    typed: None,
++                })
++                .collect();
++            let values = 1 + roll(count * 2);
++            let mut defuse = ReorderDefUse { defs_by_block: HashMap::default(), uses_by_block: HashMap::default() };
++            let acyclic = roll(3) > 0;
++            let rank: Vec<usize> = (0..count).map(|_| roll(1000)).collect();
++            let mut home = vec![Vec::new(); values];
++            for (i, block) in blocks.iter().enumerate() {
++                if roll(10) == 0 {
++                    continue;
++                }
++                let mut defs = Vec::new();
++                for _ in 0..roll(3) {
++                    let v = roll(values);
++                    if home[v].is_empty() || roll(8) == 0 {
++                        defs.push(v);
++                    }
++                }
++                for v in &defs {
++                    home[*v].push(i);
++                }
++                defuse.defs_by_block.insert(block.name.clone(), defs.iter().map(|v| format!("%v{v}")).collect());
++            }
++            for (i, block) in blocks.iter().enumerate() {
++                let uses: HashSet<String> = (0..roll(4))
++                    .map(|_| roll(values))
++                    .filter(|v| !acyclic || home[*v].iter().all(|d| rank[*d] < rank[i]))
++                    .map(|v| format!("%v{v}"))
++                    .collect();
++                defuse.uses_by_block.insert(block.name.clone(), uses);
++            }
++            let (mut old, mut new) = (blocks.clone(), blocks.clone());
++            let old_answer = reorder_by_names(&mut old, &defuse);
++            let new_answer = reorder_forward_local_def_blocks(&mut new, &defuse);
++            assert_eq!(old_answer, new_answer, "round {round}");
++            if new_answer.is_ok() {
++                let names = |blocks: &[BodyBlock]| blocks.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
++                assert_eq!(names(&old), names(&new), "round {round}");
++                moved += usize::from(names(&new) != names(&blocks));
++            } else {
++                refused += 1;
++            }
++        }
++        assert!(moved > 5_000 && refused > 1_000, "{moved} moved, {refused} refused");
++    }
++
++    #[test]
++    fn forward_local_reorder_of_a_large_function_is_quick() {
++        const N: usize = 6_000;
++        let blocks: Vec<BodyBlock> = (0..N)
++            .map(|i| BodyBlock { name: format!("%b{i}"), role: crate::native::cfg::BlockRole::Normal, typed: None })
++            .collect();
++        let mut defuse = ReorderDefUse { defs_by_block: HashMap::default(), uses_by_block: HashMap::default() };
++        for i in 0..N {
++            // written last to first: every block uses what the next one defines
++            defuse.defs_by_block.insert(format!("%b{i}"), (0..8).map(|k| format!("%.inl{i}.{k}")).collect());
++            defuse.uses_by_block.insert(format!("%b{i}"), (0..8).map(|k| format!("%.inl{}.{k}", i + 1)).collect());
++        }
++        let mut sorted = blocks.clone();
++        let begun = std::time::Instant::now();
++        reorder_forward_local_def_blocks(&mut sorted, &defuse).unwrap();
++        assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
++        assert_eq!(sorted[1].name, format!("%b{}", N - 1));
++    }
++
+     #[test]
+     fn forward_local_reorder_moves_def_before_later_use() {
+         let mut blocks = vec![
 diff --git a/translator/translator/src/native/inline.rs b/translator/translator/src/native/inline.rs
 index 1143ff1..9a74648 100644
 --- a/translator/translator/src/native/inline.rs
@@ -4037,26 +4395,10 @@ index 9a71966..7e24609 100644
          let end = start + name.len();
          if line[end..].chars().next().is_none_or(|c| !is_name_char(c)) {
 diff --git a/translator/wrapper/Cargo.lock b/translator/wrapper/Cargo.lock
-index d935b22..bf8e3cd 100644
+index d935b22..338fff7 100644
 --- a/translator/wrapper/Cargo.lock
 +++ b/translator/wrapper/Cargo.lock
-@@ -65,6 +65,15 @@ version = "0.2.189"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
- 
-+[[package]]
-+name = "libmimalloc-sys"
-+version = "0.1.49"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
-+dependencies = [
-+ "cc",
-+]
-+
- [[package]]
- name = "memchr"
- version = "2.8.3"
-@@ -75,6 +84,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+@@ -75,6 +75,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
  name = "metal2vulkan"
  version = "0.1.0"
  dependencies = [
@@ -4064,56 +4406,11 @@ index d935b22..bf8e3cd 100644
   "serde",
   "serde_json",
   "spirv",
-@@ -82,11 +92,21 @@ dependencies = [
-  "wait-timeout",
- ]
- 
-+[[package]]
-+name = "mimalloc"
-+version = "0.1.52"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
-+dependencies = [
-+ "libmimalloc-sys",
-+]
-+
- [[package]]
- name = "nvmtl_translate"
- version = "0.1.0"
- dependencies = [
-  "metal2vulkan",
-+ "mimalloc",
-  "rspirv",
-  "serde_json",
-  "spirv-tools",
-diff --git a/translator/wrapper/Cargo.toml b/translator/wrapper/Cargo.toml
-index b2004dc..a0210e6 100644
---- a/translator/wrapper/Cargo.toml
-+++ b/translator/wrapper/Cargo.toml
-@@ -18,6 +18,7 @@ panic = "unwind"
- metal2vulkan = { path = "../translator", features = ["serde"] }
- serde_json = "1"
- rspirv = "0.13"
-+mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
- 
- [dev-dependencies]
- spirv-tools = "0.13.3"
 diff --git a/translator/wrapper/src/lib.rs b/translator/wrapper/src/lib.rs
-index 99f2fd4..229362b 100644
+index 99f2fd4..c31f994 100644
 --- a/translator/wrapper/src/lib.rs
 +++ b/translator/wrapper/src/lib.rs
-@@ -3,6 +3,10 @@ use std::ffi::CStr;
- use std::os::raw::c_char;
- use std::sync::atomic::{AtomicU32, Ordering};
- 
-+// The passes make and drop hundreds of thousands of small strings and vectors per shader, all on one thread.
-+#[global_allocator]
-+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
-+
- // Every exported function runs inside guarded!: a panic must not unwind through the C ABI (that aborts the host process,
- // and the host here is the window server). A panic becomes the function's failure value plus a message in the caller's
- // error buffer, and the thread-local settings the next call would inherit are cleared. Do not build this crate with
-@@ -282,6 +286,17 @@ fn translate_with_pointer_retry(
+@@ -282,6 +282,17 @@ fn translate_with_pointer_retry(
                  })
                  .map_err(|e2| format!("{e}; retry {how}: {e2}"))
          }
@@ -4131,7 +4428,7 @@ index 99f2fd4..229362b 100644
          Err(e) => Err(e),
      }
  }
-@@ -1469,3 +1484,21 @@ mod ffi_guard_tests {
+@@ -1469,3 +1480,21 @@ mod ffi_guard_tests {
          }
      }
  }
