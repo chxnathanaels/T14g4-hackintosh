@@ -68,7 +68,9 @@ page selesai.html "Selesai" "Kirim file cek-xegfx.txt dari Desktop" 0
 show() { sudo -u "$u" open -a Safari "$T/$1" || stop "Safari tidak bisa dibuka"; }
 
 cpums() { ps -o time= -p "$WS" 2>/dev/null | awk '{ n = split($1, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; printf "%.0f\n", s * 1000 }'; }
-work() { top -l 1 -pid "$WS" -stats pid,cycles,instrs 2>/dev/null | awk -v p="$WS" '$1 == p { c = $2; i = $3 } END { gsub(/[^0-9]/, "", c); gsub(/[^0-9]/, "", i); print (c == "" ? 0 : c), (i == "" ? 0 : i) }'; }
+work() { top -l 1 -pid "$WS" -stats pid,cycles,instrs 2>/dev/null | awk -v p="$WS" '
+  function v(x,  m) { m = x ~ /K/ ? 1e3 : x ~ /M/ ? 1e6 : x ~ /G|B/ ? 1e9 : x ~ /T/ ? 1e12 : 1; gsub(/[^0-9.]/, "", x); return x * m }
+  $1 == p { c = v($2); i = v($3) } END { printf "%.0f %.0f\n", c, i }'; }
 : >"$T/sum"; : >"$T/all"
 round() { # name, seconds
   local n=$1 s=$2 f0 f1 c0 c1 t0 dt y0 i0 y1 i1 k0 k1
@@ -88,7 +90,7 @@ round() { # name, seconds
     END { d = f > 0 ? f : 1
       printf "%-14s paket %5.2f W | WindowServer %3.0f%% | per gambar %5.2f ms %6.2f Mcycles %6.2f Minstr | Safari %3.0f%% | kernel %3.0f%% | layar %4.1f/dtk gagal %d | GPU %s | CPU %4.0f MHz\n",
         n, p, ws / 10, c / d, y / d / 1e6, ins / d / 1e6, web / 10, kt / 10, f / dt, bad, g, q }' "$T/p" >>"$T/sum"
-  { echo; echo "== $n"; awk '/^\*\*\* Running tasks/ { t = 1; next } t && NF && ++k <= 9' "$T/p" | cut -c1-110
+  { echo; echo "== $n"; echo "top: $y0 $i0 -> $y1 $i1"; awk '/^\*\*\* Running tasks/ { t = 1; next } t && NF && ++k <= 9' "$T/p" | cut -c1-110
     grep -E "^Package 0 C-state|package power|^GPU Active|^System Average" "$T/p"; } >>"$T/all"
 }
 prof() { log show --last "$1"s --style compact --predicate "processID == $WS AND eventMessage CONTAINS \"NVMTL: prof\"" 2>/dev/null | sed -n 's/^.*NVMTL: prof/prof/p'; }
