@@ -1,11 +1,9 @@
-name: jack
+name: blok
 on: {push: {branches: [xegfx-ukur]}}
 jobs:
-  jack:
+  blok:
     runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          git clone -q --depth 1 https://github.com/$GITHUB_REPOSITORY m; curl -fsSL -o a.zip https://github.com/acidanthera/AppleALC/releases/download/1.9.8/AppleALC-1.9.8-RELEASE.zip; unzip -q a.zip -d a; cmp a/AppleALC.kext/Contents/Info.plist m/EFI/OC/Kexts/AppleALC.kext/Contents/Info.plist && echo "his AppleALC is the released one"
-          bash ukur/jack/tes-jack.sh $PWD/m/EFI/OC/Kexts/AppleALC.kext
+      - run: sw_vers; sudo bash ukur/blok/tes-blok.sh
