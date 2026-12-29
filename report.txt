@@ -1,0 +1,72 @@
+his:      294 exported,      339 imported
+old:      294 exported,      339 imported
+new:      296 exported,      347 imported
+-- exports, his against the same commit built here:
+-- exports, that against new:
+294a295,296
+> _sysctl__debug_vi_rx
+> _sysctl__debug_vi_rx_info
+-- imports, his against the same commit built here:
+-- imports, that against new:
+0a1
+> ___bzero
+321d321
+< _clock_absolutetime_interval_to_deadline
+322a323
+> _clock_interval_to_deadline
+337c338,339
+< _nanoseconds_to_absolutetime
+---
+> _OSDecrementAtomic
+> _OSIncrementAtomic
+338a341,346
+> _snprintf
+> _sysctl__debug_children
+> _sysctl_handle_int
+> _sysctl_handle_string
+> _sysctl_register_oid
+> _sysctl_unregister_oid
+-- plist, his against the same commit built here:
+6c6
+< 	<string>21G320</string>
+---
+> 	<string>25G342</string>
+30c30
+< 	<string>14C18</string>
+---
+> 	<string>25F70</string>
+34c34
+< 	<string>13.1</string>
+---
+> 	<string>26.5</string>
+36c36
+< 	<string>22C55</string>
+---
+> 	<string>25F70</string>
+38c38
+< 	<string>macosx13.1</string>
+---
+> 	<string>macosx26.5</string>
+40c40
+< 	<string>1420</string>
+---
+> 	<string>2660</string>
+42c42
+< 	<string>14C18</string>
+---
+> 	<string>17F113</string>
+579,599d578
+< 		</dict>
+< 		<key>VoodooI2CPCIAlderRaptorLakeController</key>
+< 		<dict>
+< 			<key>CFBundleIdentifier</key>
+< 			<string>com.alexandred.VoodooI2C</string>
+< 			<key>I2CClkRate</key>
+< 			<integer>133000000</integer>
+< 			<key>I2CSclFallingTimeNs</key>
+< 			<integer>208</integer>
+< 			<key>I2CSdaFallingTimeNs</key>
+< 			<integer>171</integer>
+linked: 5 kexts
+linked: 5 kexts
+6c25aa53ca9192bcd42b75c8394bb7cdddce1e91aa1e4b0ce2d9d47057f5fcdf  /Users/runner/work/_temp/VoodooI2C
