@@ -32,7 +32,10 @@ int main(int n, char **v) {
     for (int k = 0; k < nsrc; k++) { uint8_t *o = 0; size_t l = 0; char e[512]; want[k] = tr(src[k], stg[k], &o, &l, e, sizeof e) ? 1 : sum(o, l); if (o) fr(o, l); }
     end = time(0) + atoi(v[2]) * 60; pthread_t t[T]; for (int i = 0; i < T; i++) pthread_create(&t[i], 0, work, (void *)(intptr_t)i);
     for (int m = 0; time(0) < end + 90; m++) { sleep(10); for (int i = 0; i < T; i++) { const time_t s = at[i].since; if (s && time(0) - s > 60) { printf("STUCK %lds in %s after %ld translations\n", (long)(time(0) - s), nam[at[i].k], done);
-            char c[200]; snprintf(c, sizeof c, "sample %d 2 -mayDie 2>/dev/null | grep -A30 'Call graph' | cut -c1-200; vmmap -summary %d | tail -20", getpid(), getpid()); system(c); _exit(3); } }
+            for (int j = 0; j < T; j++) if (at[j].since) printf("  thread %d: %lds in %s\n", j, (long)(time(0) - at[j].since), nam[at[j].k]);
+            char c[600]; snprintf(c, sizeof c, "top -l 2 -s 3 -pid %d -stats pid,cpu,mem,cmprs | tail -1; sample %d 3 1 -mayDie -file /tmp/s.txt >/dev/null 2>&1; sed -n '/Sort by top of stack/,/Binary Images/p' /tmp/s.txt | cut -c1-260 | head -14; grep -B14 -E 'reserve_rehash|mi_|madvise' /tmp/s.txt | cut -c1-240 | head -60", getpid(), getpid()); system(c);
+            // still the same call after another two minutes of nobody else pressing on memory?
+            system("pkill -f bytearray"); sleep(120); for (int j = 0; j < T; j++) if (at[j].since) printf("  two minutes without the pressure later, thread %d: %lds in %s\n", j, (long)(time(0) - at[j].since), nam[at[j].k]); _exit(3); } }
         if (m % 12 == 0) printf("%ld translations, %ld wrong\n", done, wrong); if (time(0) >= end) { int busy = 0; for (int i = 0; i < T; i++) busy |= at[i].since != 0; if (!busy) break; } }
     printf("END %ld translations, %ld wrong\n", done, wrong); return wrong != 0;
 }
