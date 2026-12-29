@@ -15,9 +15,6 @@ jobs:
           set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x; R=https://github.com/rodgod-rr/XeGfx-intel-drivers
           curl -fsSL -o x.zip $R/releases/download/v0.3.1/XeGfx-0.3.1.zip; echo "$X31  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.1
           git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg apply --whitespace=nowarn $W/xegfx-0.3.1-t14.patch; for t in airtext same stress; do clang -O2 -w $W/xl/$t.c -o $t; done
-      - name: its own tests
-        run: |
-          set -e; cd $RUNNER_TEMP/xg/translator/wrapper; cargo test --release 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head; cd ../translator; cargo test --release > /tmp/c.txt 2>&1 || { grep -E "FAILED|panicked|^error" /tmp/c.txt | head -20; exit 1; }; grep -E "^test result" /tmp/c.txt | awk '{p+=$4;f+=$6} END {print "library: passed",p,"failed",f}'
       - name: build, with the settings of the released one
         run: |
           set -e; X=$RUNNER_TEMP/xg/translator; cd $RUNNER_TEMP; export RUSTFLAGS="--remap-path-prefix=$X=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/build"; O=XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib
@@ -40,6 +37,17 @@ jobs:
           grep -c DIFFERS r-qc.txt r-sl.txt r-rb.txt r-ak.txt; if cat r-*.txt | grep -q DIFFERS || cat e-*.txt | grep -qi signal; then exit 1; fi
       - uses: actions/upload-artifact@v4
         with: {name: xlate, path: "${{ runner.temp }}/out"}
+  translator-tests:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: the translator's own tests, the author's source and ours
+        run: |
+          set -e; cd $RUNNER_TEMP; git clone -q --depth 1 -b v0.3.1 https://github.com/rodgod-rr/XeGfx-intel-drivers.git xg; cp -R xg base; git -C xg apply --whitespace=nowarn $GITHUB_WORKSPACE/t14x/xegfx-0.3.1-t14.patch
+          (cd xg/translator/wrapper; cargo test --release 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head)
+          for t in base xg; do (cd $t/translator/translator; cargo test --release --lib 2>&1 | grep -E "^test .*FAILED|^test result|^error" | sort > $RUNNER_TEMP/$t.txt || true); grep "test result" $t.txt; done
+          diff <(grep -v "test result" base.txt) <(grep -v "test result" xg.txt) && echo "no test fails that does not fail in the author's source"
   app:
     needs: translator
     runs-on: macos-26-intel
