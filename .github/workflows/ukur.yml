@@ -1,27 +1,11 @@
-name: stress the installed translator
+name: jack
 on: {push: {branches: [xegfx-ukur]}}
 jobs:
-  tekan:
+  jack:
     runs-on: macos-26-intel
-    timeout-minutes: 90
-    strategy: {fail-fast: false, matrix: {which: [terpasang, terpasang-tanpa-purge, rilis, baru]}}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: |
-          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/ukur/tekan; clang -O2 -w $W/airtext.c -o airtext; clang -O2 -w $W/tekan.c -o tekan
-          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.1/XeGfx-0.3.1.zip; unzip -q x.zip; xattr -cr XeGfx-0.3.1; L=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1)
-          git clone -q --depth 1 -b xegfx-031-out https://github.com/$GITHUB_REPOSITORY o; ditto -x -k o/send/XeGfx-T14.zip a; xattr -cr a
-          git -C o fetch -q --depth 1 origin 2>/dev/null; D=$(find $PWD/a -name libnvmtl_translate.dylib); case ${{ matrix.which }} in rilis) D=$PWD/XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib;; terpasang*) D=$PWD/lama.dylib; cp $GITHUB_WORKSPACE/ukur/tekan/lama.dylib $D;; esac; [ ${{ matrix.which }} != terpasang-tanpa-purge ] || export MIMALLOC_PURGE_DELAY=-1
-          ls -l "$D"; otool -l "$D" | grep uuid
-          S=/System/Library; mkdir -p qa ql w; for x in "QuartzCore Frameworks/QuartzCore 1" "ci Frameworks/CoreImage 8" "vt Frameworks/VideoToolbox 1" "rb PrivateFrameworks/RenderBox 1" "vk PrivateFrameworks/VectorKit 6" "sk Frameworks/SceneKit 4" "re PrivateFrameworks/CoreRE 8" "mps Frameworks/MetalPerformanceShaders 60"; do set -- $x
-            find $S/$2.framework -name "*.metallib" 2>/dev/null | while read f; do python3 $W/split.py "$f" qa/$1 $3 2>&1 | tail -1; done; mkdir -p w/$1; find qa/$1 -name "*.air" | xargs -n 8 -P 4 ./airtext "$L" w/$1 >/dev/null 2>&1; for f in w/$1/*.ll; do case $f in *.p5.ll) ;; *) mv "$f" ql/$1-$(basename $f) 2>/dev/null;; esac; done; done
-          find ql -size +900k -delete; ls ql | wc -l
-          python3 -c "
-          import time,os
-          b=[]
-          n=int(os.popen('sysctl -n hw.memsize').read())
-          for i in range(int(n*0.8)>>26): b.append(bytearray(os.urandom(1<<20)*64))
-          while True:
-              for x in b:
-                  x[::4096]=b'x'*len(x[::4096]); time.sleep(0.02)" &
-          ls ql/*.ll | python3 -c "import sys,random; l=sys.stdin.read().split(); random.Random(7).shuffle(l); print('\n'.join(l[:900]))" > daftar; wc -l daftar; ./tekan "$D" 45 $(cat daftar); echo "exit $?"; sysctl vm.swapusage; vm_stat | head -12
+          git clone -q --depth 1 https://github.com/$GITHUB_REPOSITORY m; curl -fsSL -o a.zip https://github.com/acidanthera/AppleALC/releases/download/1.9.8/AppleALC-1.9.8-RELEASE.zip; unzip -q a.zip -d a; cmp a/AppleALC.kext/Contents/Info.plist m/EFI/OC/Kexts/AppleALC.kext/Contents/Info.plist && echo "his AppleALC is the released one"
+          bash ukur/jack/tes-jack.sh $PWD/m/EFI/OC/Kexts/AppleALC.kext
