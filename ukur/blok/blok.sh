@@ -10,12 +10,12 @@ get() { sysctl -n debug.xegfx_vm_$1 2>/dev/null; }
 now() { echo "$(get chunk) $(get stretch) $(get kpages)"; }
 put() { local k; for k in $K; do sysctl debug.xegfx_vm_$k=$1 >/dev/null 2>&1; shift; done; }
 hot() { ps -axo pid=,%cpu=,time=,comm= | awk '{ n = split($3, t, ":"); m = t[n-1] + (n > 2 ? t[n-2] * 60 : 0) } $2 > 80 && m >= 1 && $4 ~ /(Spotlight|com\.apple\.WebKit\.GPU)$/ { print $1, $4 }'; }
-show() { [ "$(now)" = "0 0 0" ] && echo "Blok memori XeGfx: MATI" || echo "Blok memori XeGfx: NYALA ($(now))"; [ -f "$L" ] && echo "Setiap start: dimatikan" || echo "Setiap start: bawaan XeGfx"; }
+show() { [ "$(now)" = "0 0 0" ] && echo "Blok memori XeGfx: MATI" || echo "Blok memori XeGfx: NYALA ($(now))"; [ -f "$L" ] && { grep -q WindowServer "$J" 2>/dev/null && echo "Setiap start: dimatikan sekitar semenit setelah desktop muncul" || echo "Setiap start: dimatikan (cara lama, jalankan blok.sh yang baru)"; } || echo "Setiap start: bawaan XeGfx"; }
 [ -n "$(get chunk)" ] && [ -n "$(get stretch)" ] && [ -n "$(get kpages)" ] || { echo "XeGfx 0.3.1 tidak jalan. Tidak ada yang diubah."; exit 1; }
 case ${1:-} in
 cek) show; h=$(hot); [ -n "$h" ] && echo "Macet: $h" || echo "Tidak ada yang macet."; exit 0;;
 balik)
-  launchctl bootout system/local.t14.blok >/dev/null 2>&1; rm -f "$L" "$J"
+  launchctl bootout system/local.t14.blok >/dev/null 2>&1; rm -f "$L" "$J" "$D/blok.log"
   v="16 1 256"; [ ! -s "$O" ] || v=$(cat "$O"); put $v; rm -f "$O"
   [ "$(now)" = "$v" ] || { echo "Belum kembali: $(now). Restart, nanti kembali sendiri."; exit 1; }
   show; exit 0;;
@@ -28,13 +28,20 @@ put 0 0 0
 [ "$(now)" = "0 0 0" ] || { put $w; rm -f "$O"; echo "XeGfx menolak ($(now)). Tidak ada yang diubah."; exit 1; }
 cat >"$J" <<X
 #!/bin/bash
-# XeGfx sets its blocks while it starts, so look for three minutes
-PATH=${B:+$B:}/usr/bin:/bin:/usr/sbin:/sbin
-for ((i = 0; i < ${T_N:-360}; i++)); do
-  for k in $K; do v=\$(sysctl -n debug.xegfx_vm_\$k 2>/dev/null); [ -z "\$v" ] || [ "\$v" = 0 ] || sysctl debug.xegfx_vm_\$k=0 >/dev/null 2>&1; done
-  sleep 0.5
+# Not during the start: only once the same WindowServer has been drawing for 40 seconds, as when blok.sh is run by hand
+PATH=${B:+$B:}/usr/bin:/bin:/usr/sbin:/sbin; LOG=$D/blok.log
+val() { sysctl -n debug.\$1 2>/dev/null; }
+now() { echo "\$(val xegfx_vm_chunk) \$(val xegfx_vm_stretch) \$(val xegfx_vm_kpages)"; }
+good=0; last=
+for ((i = 0; i < 450; i++)); do
+  sleep ${T_STEP:-2}
+  w=\$(pgrep -x WindowServer | head -1); q=\$(val xeaccel_iop_ok)
+  if [ -n "\$w" ] && [ "\$w" = "\$last" ] && [ "\$(val xeaccelfb)" = 1 ] && [ "\${q:-0}" -ge 30 ]; then good=\$((good + 1)); else good=0; fi
+  last=\$w; [ \$good -ge 20 ] || continue
+  was=\$(now); for k in $K; do sysctl debug.xegfx_vm_\$k=0 >/dev/null 2>&1; done
+  echo "\$(date '+%F %T') \$was -> \$(now)" >>"\$LOG"; exit 0
 done
-exit 0
+echo "\$(date '+%F %T') no desktop: left alone" >>"\$LOG"; exit 0
 X
 cat >"$L.baru" <<X
 <?xml version="1.0" encoding="UTF-8"?>
