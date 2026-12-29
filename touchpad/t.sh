@@ -9,7 +9,7 @@ stop() { echo "$*"; exit 1; }
 sum() { shasum -a 256 "$1" 2>/dev/null | cut -c1-16; }
 get() { sysctl -n "$1" 2>/dev/null; }
 parts() { [ -z "${T_PARTS:-}" ] || { echo "$T_PARTS"; return; }; diskutil list | awk '$2 == "EFI" { print $NF }'; }
-info() { diskutil info "$1" 2>/dev/null | sed -n "s/^ *$2: *//p" | head -1; }
+info() { diskutil info "$1" 2>/dev/null | sed -n "s|^ *$2: *||p" | head -1; }
 finish() { [ -z "$MINE" ] || diskutil unmount "$MINE" >/dev/null 2>&1; }
 trap finish EXIT
 find_efi() {   # sets M: where the EFI that started this Mac is mounted
