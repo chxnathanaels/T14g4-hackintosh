@@ -2,9 +2,9 @@
 # the installer on real FAT partitions
 set -u; TP=$1; K=$2; bad=0; W=$(mktemp -d /tmp/ta.XXXXXX); D=EFI/OC/Kexts/VoodooI2C.kext/Contents/MacOS
 ok() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-disk() { hdiutil create -quiet -size 60m -fs "MS-DOS FAT32" -layout GPTSPUD -volname "$1" "$W/$1.dmg"; hdiutil attach "$W/$1.dmg" | awk '/Windows_FAT|FAT/ { print $1 }' | sed 's|/dev/||' | tail -1; }
+disk() { hdiutil create -quiet -size 60m -fs "MS-DOS FAT32" -layout GPTSPUD -volname "$1" "$W/$1.dmg"; hdiutil attach "$W/$1.dmg" | awk '/\/Volumes\// { print $1 }' | sed 's|/dev/||' | tail -1; }
 mnt() { diskutil info "$1" | sed -n 's/^ *Mount Point: *//p'; }; s() { shasum -a 256 "$1" | cut -c1-16; }
-OLD=$(s "$K/VoodooI2C.kext/Contents/MacOS/VoodooI2C"); NEW=$(cat "$TP/sum"); A=$(disk EFIA); echo "disk $A at $(mnt $A)"; M=$(mnt $A); mkdir -p "$M/EFI/OC/Kexts"; cp -R "$K/VoodooI2C.kext" "$M/EFI/OC/Kexts/"; find "$M" -name "._*" -delete; F="$M/$D/VoodooI2C"; run() { sudo T_PARTS="${P:-$A}" bash "$TP/t.sh" "$@"; }
+OLD=$(s "$K/VoodooI2C.kext/Contents/MacOS/VoodooI2C"); NEW=$(cat "$TP/sum"); A=$(disk EFIA); [ -n "$A" ] || { echo "no test disk"; exit 1; }; echo "disk $A at $(mnt $A)"; M=$(mnt $A); mkdir -p "$M/EFI/OC/Kexts"; cp -R "$K/VoodooI2C.kext" "$M/EFI/OC/Kexts/"; find "$M" -name "._*" -delete; F="$M/$D/VoodooI2C"; run() { sudo T_PARTS="${P:-$A}" bash "$TP/t.sh" "$@"; }
 echo "partitions it would look at: $(bash -c 'diskutil list | awk '"'"'$2 == "EFI" { print $NF }'"'"'' | tr '\n' ' ')"
 (cd "$M" && find . -type f ! -name "VoodooI2C*" -o -name "VoodooI2CHID" -type f | sort | xargs shasum) >$W/before
 ok "state without the driver" '[ "$(bash $TP/t.sh state)" = no ]'
