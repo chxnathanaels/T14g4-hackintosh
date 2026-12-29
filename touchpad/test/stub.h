@@ -53,11 +53,13 @@ struct OSObject { void release() {} void retain() {} virtual ~OSObject() {} }; s
 struct OSArray : OSObject { static OSArray *withCapacity(int) { return new OSArray; } int getCount() { return 0; } void setObject(OSObject *) {} void removeObject(int) {} OSObject *getLastObject() { return nullptr; } };
 struct OSIterator : OSObject { OSObject *getNextObject() { return nullptr; } };
 inline void setOSDictionaryNumber(OSDictionary *, const char *, unsigned) {}
+struct OSNumber : OSObject { UInt32 unsigned32BitValue() { return 0; } }; struct OSBoolean : OSObject { bool getValue() { return false; } };
+#define gIOServicePlane 0
 struct IOService; struct IOCommandGate; struct IOWorkLoop : OSObject { int addEventSource(IOCommandGate *) { return 0; } void removeEventSource(IOCommandGate *) {} };
 struct IOCommandGate : OSObject { typedef void *Action; static IOCommandGate *commandGate(OSObject *) { return new IOCommandGate; } int commandSleep(void *e, uint64_t deadline, int); void commandWakeup(void *e); int runAction(Action, void *, void *) { return 0; } };
 typedef void *IOInterruptAction; struct IOPMPowerState { int v[12]; };
 struct IOService : OSObject { virtual void free() {} virtual bool init(OSDictionary *) { return true; } virtual IOService *probe(IOService *, SInt32 *) { return this; } virtual bool start(IOService *) { return true; } virtual void stop(IOService *) {}
   virtual IOReturn setPowerState(unsigned long, IOService *) { return 0; } virtual IOWorkLoop *getWorkLoop() const { static IOWorkLoop w; return &w; } const char *getName() { return "sim"; } void PMinit() {} void PMstop() {} void joinPMtree(IOService *) {} void registerPowerDriver(IOService *, void *, int) {}
-  void setProperty(const char *, void *) {} void registerService() {} bool attach(IOService *, IOService * = nullptr) { return true; } void detach(IOService *) {} OSDictionary *dictionaryWithProperties() { return nullptr; } void *getProperty(const char *) { return nullptr; } OSIterator *getChildIterator(int) { return nullptr; } };
+  void setProperty(const char *, void *) {} void registerService() {} bool attach(IOService *, IOService * = nullptr) { return true; } void detach(IOService *) {} OSDictionary *dictionaryWithProperties() { return nullptr; } OSObject *getProperty(const char *, int = 0) { return nullptr; } OSIterator *getChildIterator(int) { return nullptr; } };
 #define gIOACPIPlane 0
 typedef IOService IOACPIPlatformDevice;

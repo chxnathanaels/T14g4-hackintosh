@@ -1,4 +1,4 @@
-name: VoodooI2C 2.9.1 for the T14, one interrupt per burst
+name: VoodooI2C for the T14, one interrupt per burst
 on: {push: {branches: [touchpad-rx]}}
 permissions: {contents: write}
 jobs:
@@ -9,9 +9,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: sources
         run: |
-          set -e; cd $RUNNER_TEMP; git clone -q -b v2.9.1 --recurse-submodules https://github.com/VoodooI2C/VoodooI2C.git old; cd old; git log -1 --format='%h %s'; git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK
+          set -e; cd $RUNNER_TEMP; git clone -q https://github.com/VoodooI2C/VoodooI2C.git old; cd old; git checkout -q 5c0c99c; git submodule update -q --init --recursive; git log -1 --format='%h %s'; git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/VoodooInput/master/VoodooInput/Scripts/bootstrap.sh) && eval "$src" && mv VoodooInput Dependencies
-          cd ..; cp -R old new; git -C new apply --whitespace=nowarn $GITHUB_WORKSPACE/touchpad/voodooi2c-2.9.1-t14.patch; git -C new diff --stat
+          cd ..; cp -R old new; git -C new apply --whitespace=nowarn $GITHUB_WORKSPACE/touchpad/voodooi2c-t14.patch; git -C new diff --stat
       - name: build both
         run: |
           set -e; xcodebuild -version | head -1; cd $RUNNER_TEMP

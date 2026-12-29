@@ -1,5 +1,5 @@
 diff --git a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp
-index 75df4a3..ab30bed 100644
+index 3c224e1..3862af3 100644
 --- a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp
 +++ b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp
 @@ -13,6 +13,37 @@
@@ -40,7 +40,7 @@ index 75df4a3..ab30bed 100644
  #define super IOService
  OSDefineMetaClassAndStructors(VoodooI2CControllerDriver, IOService);
  
-@@ -207,6 +238,7 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
+@@ -247,6 +278,7 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
          goto exit;
  
      status = readClearInterruptBits();
@@ -48,7 +48,7 @@ index 75df4a3..ab30bed 100644
  
      if (status & DW_IC_INTR_TX_ABRT) {
          bus_device.command_error |= DW_IC_ERR_TX_ABRT;
-@@ -217,7 +249,9 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
+@@ -257,7 +289,9 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
          goto wakeup;
      }
  
@@ -59,15 +59,15 @@ index 75df4a3..ab30bed 100644
          readFromBus();
  
      if (status & DW_IC_INTR_TX_EMPTY)
-@@ -225,6 +259,7 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
+@@ -265,6 +299,7 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
  
  wakeup:
      if (((status & (DW_IC_INTR_TX_ABRT | DW_IC_INTR_STOP_DET)) || bus_device.message_error) && (bus_device.receive_outstanding == 0)) {
 +        bus_device.command_complete = true;
          command_gate->commandWakeup(&bus_device.command_complete);
-     } else if (nub->controller->physical_device.access_intr_mask_workaround) {
+     } else if (bus_device.access_intr_mask_workaround) {
          /* Workaround to trigger pending interrupt */
-@@ -268,8 +303,7 @@ IOReturn VoodooI2CControllerDriver::initialiseBus() {
+@@ -308,8 +343,7 @@ IOReturn VoodooI2CControllerDriver::initialiseBus() {
  }
  
  IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMessage* messages, int* number) {
@@ -77,7 +77,7 @@ index 75df4a3..ab30bed 100644
  
      if (!bus_device.awake || waitBusNotBusyI2C() != kIOReturnSuccess) {
          return kIOReturnBusy;
-@@ -285,6 +319,11 @@ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMes
+@@ -325,6 +359,11 @@ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMes
      bus_device.abort_source = 0;
      bus_device.receive_outstanding = 0;
  
@@ -89,7 +89,7 @@ index 75df4a3..ab30bed 100644
      requestTransferI2C();
  
      /*
-@@ -292,11 +331,18 @@ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMes
+@@ -332,11 +371,18 @@ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMes
       *   10ms is required, for example, when reading the HID descriptor for the first time.
       *   Timeout is set to 100ms (10ms x 10 times)
       */
@@ -112,7 +112,7 @@ index 75df4a3..ab30bed 100644
          IOLog("%s::%s Timeout waiting for bus to accept transfer request\n", getName(), bus_device.name);
          initialiseBus();
          return kIOReturnTimeout;
-@@ -587,6 +633,9 @@ bool VoodooI2CControllerDriver::start(IOService* provider) {
+@@ -626,6 +672,9 @@ bool VoodooI2CControllerDriver::start(IOService* provider) {
  
      setBusConfigProperties();
  
@@ -122,7 +122,7 @@ index 75df4a3..ab30bed 100644
      bus_device.functionality = I2C_FUNC_I2C | I2C_FUNC_10BIT_ADDR | I2C_FUNC_SMBUS_BYTE | I2C_FUNC_SMBUS_BYTE_DATA | I2C_FUNC_SMBUS_WORD_DATA | I2C_FUNC_SMBUS_I2C_BLOCK;
      bus_device.bus_config = DW_IC_CON_MASTER | DW_IC_CON_SLAVE_DISABLE | DW_IC_CON_RESTART_EN | DW_IC_CON_SPEED_FAST;
  
-@@ -614,6 +663,15 @@ bool VoodooI2CControllerDriver::start(IOService* provider) {
+@@ -653,6 +702,15 @@ bool VoodooI2CControllerDriver::start(IOService* provider) {
  
      setProperty("VoodooI2CServices Supported", kOSBooleanTrue);
  
@@ -138,7 +138,7 @@ index 75df4a3..ab30bed 100644
      registerService();
  
      publishNubs();
-@@ -625,6 +683,12 @@ exit:
+@@ -664,6 +722,12 @@ exit:
  }
  
  void VoodooI2CControllerDriver::stop(IOService* provider) {
@@ -151,7 +151,7 @@ index 75df4a3..ab30bed 100644
      if (device_nubs) {
          while (device_nubs->getCount() > 0) {
              VoodooI2CDeviceNub *device_nub = OSDynamicCast(VoodooI2CDeviceNub, device_nubs->getLastObject());
-@@ -648,7 +712,7 @@ void VoodooI2CControllerDriver::stop(IOService* provider) {
+@@ -687,7 +751,7 @@ void VoodooI2CControllerDriver::stop(IOService* provider) {
  }
  
  IOReturn VoodooI2CControllerDriver::toggleBusState(VoodooI2CState enabled) {
@@ -160,7 +160,7 @@ index 75df4a3..ab30bed 100644
  
      do {
          writeRegister(enabled, DW_IC_ENABLE);
-@@ -658,8 +722,15 @@ IOReturn VoodooI2CControllerDriver::toggleBusState(VoodooI2CState enabled) {
+@@ -696,8 +760,15 @@ IOReturn VoodooI2CControllerDriver::toggleBusState(VoodooI2CState enabled) {
              return kIOReturnSuccess;
          }
  
@@ -178,7 +178,7 @@ index 75df4a3..ab30bed 100644
  
      IOLog("%s::%s Timed out waiting for bus to change state\n", getName(), bus_device.name);
      return kIOReturnTimeout;
-@@ -764,7 +835,8 @@ void VoodooI2CControllerDriver::transferMessageToBus() {
+@@ -795,7 +866,8 @@ void VoodooI2CControllerDriver::transferMessageToBus() {
              }
              if (messages[bus_device.message_write_index].flags & I2C_M_RD) {
                  /* avoid rx buffer overrun */
@@ -188,7 +188,7 @@ index 75df4a3..ab30bed 100644
                      break;
                  }
                  writeRegister(command | 0x100, DW_IC_DATA_CMD);
-@@ -799,6 +871,15 @@ void VoodooI2CControllerDriver::transferMessageToBus() {
+@@ -830,6 +902,15 @@ void VoodooI2CControllerDriver::transferMessageToBus() {
          interrupt_mask = 0;
      }
  
@@ -205,14 +205,14 @@ index 75df4a3..ab30bed 100644
  }
  
 diff --git a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp
-index 4fa8ea6..64968bc 100644
+index f1b4d3e..1021354 100644
 --- a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp
 +++ b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp
-@@ -149,6 +149,7 @@ class EXPORT VoodooI2CControllerDriver : public IOService {
+@@ -150,6 +150,7 @@ class EXPORT VoodooI2CControllerDriver : public IOService {
      IOWorkLoop* work_loop = nullptr;
      IOLock* i2c_bus_lock = nullptr;
      bool is_interrupt_registered = false;
 +    bool counted = false;  // T14: this one holds the two sysctls
  
-     /* Requests the nub to fetch bus configuration values from the ACPI tables
-      *
+     /* Request a 32-bit value property from this service or any parent in the
+      * IOService tree.
