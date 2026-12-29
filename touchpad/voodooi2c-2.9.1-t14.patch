@@ -1,0 +1,218 @@
+diff --git a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp
+index 75df4a3..ab30bed 100644
+--- a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp
++++ b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.cpp
+@@ -13,6 +13,37 @@
+ #define readRegister(X) nub->readRegister(X)
+ #define writeRegister(X, Y) nub->writeRegister(X, Y)
+ 
++#include <pexpert/pexpert.h>
++#include <sys/sysctl.h>
++
++/*
++ * T14: one interrupt for a burst of bytes instead of one for each byte, as Linux does it now (i2c-designware-master.c,
++ * i2c_dw_xfer_msg). sysctl debug.vi_rx=0 or the boot argument vi2crx=0 brings the way of 2.9.1 back, at once.
++ */
++static int vi_rx = 1;                       // the switch
++static int vi_rx_timeouts = 0;              // transfers that timed out with it on: at the second one it turns itself off
++static UInt64 vi_transfers = 0, vi_interrupts = 0, vi_bytes = 0, vi_spin_us = 0, vi_timeouts = 0;
++static UInt32 vi_fifo = 0;
++static SInt32 vi_users = 0;
++
++SYSCTL_DECL(_debug);
++static int viRxSysctl SYSCTL_HANDLER_ARGS {
++    int v = vi_rx, e = sysctl_handle_int(oidp, &v, 0, req);
++    if (!e && req->newptr) {
++        vi_rx_timeouts = 0;
++        vi_rx = v != 0;
++    }
++    return e;
++}
++SYSCTL_PROC(_debug, OID_AUTO, vi_rx, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, viRxSysctl, "I", "");
++static int viRxInfoSysctl SYSCTL_HANDLER_ARGS {
++    char b[200];
++    snprintf(b, sizeof(b), "on %d fifo %u transfers %llu bytes %llu interrupts %llu timeouts %llu spin_us %llu",
++             vi_rx, vi_fifo, vi_transfers, vi_bytes, vi_interrupts, vi_timeouts, vi_spin_us);
++    return sysctl_handle_string(oidp, b, sizeof(b), req);
++}
++SYSCTL_PROC(_debug, OID_AUTO, vi_rx_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, viRxInfoSysctl, "A", "");
++
+ #define super IOService
+ OSDefineMetaClassAndStructors(VoodooI2CControllerDriver, IOService);
+ 
+@@ -207,6 +238,7 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
+         goto exit;
+ 
+     status = readClearInterruptBits();
++    vi_interrupts++;
+ 
+     if (status & DW_IC_INTR_TX_ABRT) {
+         bus_device.command_error |= DW_IC_ERR_TX_ABRT;
+@@ -217,7 +249,9 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
+         goto wakeup;
+     }
+ 
+-    if (status & DW_IC_INTR_RX_FULL)
++    /* T14: what has arrived is also taken when more is about to be asked for: that makes room, and transferMessageToBus() sets
++     * the threshold for the rest */
++    if ((status & DW_IC_INTR_RX_FULL) || (vi_rx && (status & DW_IC_INTR_TX_EMPTY) && bus_device.receive_outstanding > 0))
+         readFromBus();
+ 
+     if (status & DW_IC_INTR_TX_EMPTY)
+@@ -225,6 +259,7 @@ void VoodooI2CControllerDriver::handleInterrupt(OSObject* target, void* refCon,
+ 
+ wakeup:
+     if (((status & (DW_IC_INTR_TX_ABRT | DW_IC_INTR_STOP_DET)) || bus_device.message_error) && (bus_device.receive_outstanding == 0)) {
++        bus_device.command_complete = true;
+         command_gate->commandWakeup(&bus_device.command_complete);
+     } else if (nub->controller->physical_device.access_intr_mask_workaround) {
+         /* Workaround to trigger pending interrupt */
+@@ -268,8 +303,7 @@ IOReturn VoodooI2CControllerDriver::initialiseBus() {
+ }
+ 
+ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMessage* messages, int* number) {
+-    AbsoluteTime abstime, deadline;
+-    IOReturn sleep;
++    AbsoluteTime deadline;
+ 
+     if (!bus_device.awake || waitBusNotBusyI2C() != kIOReturnSuccess) {
+         return kIOReturnBusy;
+@@ -285,6 +319,11 @@ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMes
+     bus_device.abort_source = 0;
+     bus_device.receive_outstanding = 0;
+ 
++    bus_device.command_complete = false;
++    vi_transfers++;
++    for (int i = 0; i < *number; i++)
++        vi_bytes += messages[i].length;
++
+     requestTransferI2C();
+ 
+     /*
+@@ -292,11 +331,18 @@ IOReturn VoodooI2CControllerDriver::prepareTransferI2C(VoodooI2CControllerBusMes
+      *   10ms is required, for example, when reading the HID descriptor for the first time.
+      *   Timeout is set to 100ms (10ms x 10 times)
+      */
+-    nanoseconds_to_absolutetime(1000000000, &abstime);
+-    clock_absolutetime_interval_to_deadline(abstime, &deadline);
+-    sleep = command_gate->commandSleep(&bus_device.command_complete, deadline, THREAD_INTERRUPTIBLE);
++    for (int i = 0; i < 100 && !bus_device.command_complete; i++) {
++        /* upstream #606: the interrupt can finish the transfer just before we start to sleep, so look at the flag every 10 ms */
++        clock_interval_to_deadline(10, kMillisecondScale, reinterpret_cast<uint64_t*>(&deadline));
++        command_gate->commandSleep(&bus_device.command_complete, deadline, THREAD_UNINT);
++    }
+ 
+-    if (sleep == THREAD_TIMED_OUT) {
++    if (!bus_device.command_complete) {
++        vi_timeouts++;
++        if (vi_rx && ++vi_rx_timeouts >= 2) {
++            vi_rx = 0;
++            IOLog("%s::%s Two timeouts: back to one interrupt per byte\n", getName(), bus_device.name);
++        }
+         IOLog("%s::%s Timeout waiting for bus to accept transfer request\n", getName(), bus_device.name);
+         initialiseBus();
+         return kIOReturnTimeout;
+@@ -587,6 +633,9 @@ bool VoodooI2CControllerDriver::start(IOService* provider) {
+ 
+     setBusConfigProperties();
+ 
++    if (bus_device.receive_fifo_depth > vi_fifo)
++        vi_fifo = bus_device.receive_fifo_depth;
++
+     bus_device.functionality = I2C_FUNC_I2C | I2C_FUNC_10BIT_ADDR | I2C_FUNC_SMBUS_BYTE | I2C_FUNC_SMBUS_BYTE_DATA | I2C_FUNC_SMBUS_WORD_DATA | I2C_FUNC_SMBUS_I2C_BLOCK;
+     bus_device.bus_config = DW_IC_CON_MASTER | DW_IC_CON_SLAVE_DISABLE | DW_IC_CON_RESTART_EN | DW_IC_CON_SPEED_FAST;
+ 
+@@ -614,6 +663,15 @@ bool VoodooI2CControllerDriver::start(IOService* provider) {
+ 
+     setProperty("VoodooI2CServices Supported", kOSBooleanTrue);
+ 
++    if (OSIncrementAtomic(&vi_users) == 0) {
++        int v;
++        if (PE_parse_boot_argn("vi2crx", &v, sizeof(v)))
++            vi_rx = v != 0;
++        sysctl_register_oid(&sysctl__debug_vi_rx);
++        sysctl_register_oid(&sysctl__debug_vi_rx_info);
++    }
++    counted = true;
++
+     registerService();
+ 
+     publishNubs();
+@@ -625,6 +683,12 @@ exit:
+ }
+ 
+ void VoodooI2CControllerDriver::stop(IOService* provider) {
++    if (counted && OSDecrementAtomic(&vi_users) == 1) {
++        sysctl_unregister_oid(&sysctl__debug_vi_rx);
++        sysctl_unregister_oid(&sysctl__debug_vi_rx_info);
++    }
++    counted = false;
++
+     if (device_nubs) {
+         while (device_nubs->getCount() > 0) {
+             VoodooI2CDeviceNub *device_nub = OSDynamicCast(VoodooI2CDeviceNub, device_nubs->getLastObject());
+@@ -648,7 +712,7 @@ void VoodooI2CControllerDriver::stop(IOService* provider) {
+ }
+ 
+ IOReturn VoodooI2CControllerDriver::toggleBusState(VoodooI2CState enabled) {
+-    int timeout = 1000;
++    int timeout = 1000, soon = 50;
+ 
+     do {
+         writeRegister(enabled, DW_IC_ENABLE);
+@@ -658,8 +722,15 @@ IOReturn VoodooI2CControllerDriver::toggleBusState(VoodooI2CState enabled) {
+             return kIOReturnSuccess;
+         }
+ 
+-        IODelay(250);
+-    } while (timeout--);
++        /* T14: mostly it is a matter of a few microseconds, so ask sooner at first instead of holding the processor for 250 */
++        UInt32 wait = vi_rx && soon > 0 ? 5 : 250;
++        if (wait == 5)
++            soon--;
++        else
++            timeout--;
++        IODelay(wait);
++        vi_spin_us += wait;
++    } while (timeout >= 0);
+ 
+     IOLog("%s::%s Timed out waiting for bus to change state\n", getName(), bus_device.name);
+     return kIOReturnTimeout;
+@@ -764,7 +835,8 @@ void VoodooI2CControllerDriver::transferMessageToBus() {
+             }
+             if (messages[bus_device.message_write_index].flags & I2C_M_RD) {
+                 /* avoid rx buffer overrun */
+-                if (receive_limit - bus_device.receive_outstanding <= 0) {
++                if (vi_rx ? bus_device.receive_outstanding >= static_cast<int>(bus_device.receive_fifo_depth)
++                          : receive_limit - bus_device.receive_outstanding <= 0) {
+                     break;
+                 }
+                 writeRegister(command | 0x100, DW_IC_DATA_CMD);
+@@ -799,6 +871,15 @@ void VoodooI2CControllerDriver::transferMessageToBus() {
+         interrupt_mask = 0;
+     }
+ 
++    /*
++     * T14: the receive threshold follows the reads that are queued, so the controller raises one RX_FULL for all of them. While
++     * there is more to queue it stays at half the FIFO at most, so that RX_FULL comes in time to make room.
++     */
++    int rx_tl = vi_rx ? bus_device.receive_outstanding : 0;
++    if (bus_device.message_write_index < bus_device.message_number && rx_tl > static_cast<int>(bus_device.receive_fifo_depth / 2))
++        rx_tl = bus_device.receive_fifo_depth / 2;
++    writeRegister(rx_tl > 0 ? rx_tl - 1 : 0, DW_IC_RX_TL);
++
+     writeRegister(interrupt_mask, DW_IC_INTR_MASK);
+ }
+ 
+diff --git a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp
+index 4fa8ea6..64968bc 100644
+--- a/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp
++++ b/VoodooI2C/VoodooI2C/VoodooI2CController/VoodooI2CControllerDriver.hpp
+@@ -149,6 +149,7 @@ class EXPORT VoodooI2CControllerDriver : public IOService {
+     IOWorkLoop* work_loop = nullptr;
+     IOLock* i2c_bus_lock = nullptr;
+     bool is_interrupt_registered = false;
++    bool counted = false;  // T14: this one holds the two sysctls
+ 
+     /* Requests the nub to fetch bus configuration values from the ACPI tables
+      *

@@ -1,0 +1,23 @@
+name: VoodooI2C 2.9.1 for the T14, one interrupt per burst
+on: {push: {branches: [touchpad-rx]}}
+permissions: {contents: write}
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: sources
+        run: |
+          set -e; cd $RUNNER_TEMP; git clone -q -b v2.9.1 --recurse-submodules https://github.com/VoodooI2C/VoodooI2C.git old; cd old; git log -1 --format='%h %s'; git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK
+          src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/VoodooInput/master/VoodooInput/Scripts/bootstrap.sh) && eval "$src" && mv VoodooInput Dependencies
+          cd ..; cp -R old new; git -C new apply --whitespace=nowarn $GITHUB_WORKSPACE/touchpad/voodooi2c-2.9.1-t14.patch; git -C new diff --stat
+      - name: build both
+        run: |
+          set -e; xcodebuild -version | head -1; cd $RUNNER_TEMP
+          for d in old new; do (cd $d; xcodebuild -workspace VoodooI2C.xcworkspace -scheme VoodooI2C -derivedDataPath build -jobs 1 -configuration Release ARCHS=x86_64 > ../$d.log 2>&1) || { grep -E "error:|BUILD" $d.log | head -20; exit 1; }; grep -E "VoodooI2CControllerDriver.*warning:" $d.log | sort -u | head; ls -la $d/build/Build/Products/Release/VoodooI2C.kext/Contents/MacOS; done
+      - name: compare and link
+        run: bash touchpad/check.sh
+      - name: publish
+        run: |
+          set -e; cd $RUNNER_TEMP; git init -q pub; cd pub; cp ../VoodooI2C ../report.txt .; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/touchpad-rx-out
