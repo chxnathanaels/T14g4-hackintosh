@@ -18,6 +18,14 @@ jobs:
           for d in old new; do (cd $d; xcodebuild -workspace VoodooI2C.xcworkspace -scheme VoodooI2C -derivedDataPath build -jobs 1 -configuration Release ARCHS=x86_64 > ../$d.log 2>&1) || { grep -E "error:|BUILD" $d.log | head -20; exit 1; }; grep -E "VoodooI2CControllerDriver.*warning:" $d.log | sort -u | head; ls -la $d/build/Build/Products/Release/VoodooI2C.kext/Contents/MacOS; done
       - name: compare and link
         run: bash touchpad/check.sh
+      - name: OpenCore's own injector
+        run: |
+          set -e; cd $RUNNER_TEMP; git clone -q --depth 1 -b 1.0.8 https://github.com/acidanthera/OpenCorePkg.git oc 2>/dev/null; git clone -q --depth 1 https://github.com/acidanthera/audk.git oc/UDK; (cd oc/Utilities/TestKextInject; make -j4 >../../make.txt 2>&1 || { grep -E "error|rror:" ../../make.txt | head; exit 1; })
+          bash $GITHUB_WORKSPACE/touchpad/test/inject.sh $GITHUB_WORKSPACE/EFI/OC/Kexts $RUNNER_TEMP/VoodooI2C $RUNNER_TEMP/oc/Utilities/TestKextInject/KextInject
+      - name: the app
+        run: |
+          set -e; cd $RUNNER_TEMP; A="T14 Touchpad.app"; osacompile -o "$A" $GITHUB_WORKSPACE/touchpad/app.applescript; R="$A/Contents/Resources/tp"; mkdir "$R"; cp VoodooI2C $GITHUB_WORKSPACE/touchpad/t.sh "$R/"; shasum -a 256 VoodooI2C | cut -c1-16 > "$R/sum"
+          xattr -cr "$A"; codesign -f -s - "$A"; codesign --verify "$A"; ditto -c -k --keepParent "$A" T14-Touchpad.zip; mkdir u; ditto -x -k T14-Touchpad.zip u; bash $GITHUB_WORKSPACE/touchpad/test/app.sh "u/$A/Contents/Resources/tp" $GITHUB_WORKSPACE/EFI/OC/Kexts | tee app.txt; grep -q "ALL OK" app.txt
       - name: publish
         run: |
-          set -e; cd $RUNNER_TEMP; git init -q pub; cd pub; cp ../VoodooI2C ../report.txt .; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/touchpad-rx-out
+          set -e; cd $RUNNER_TEMP; git init -q pub; cd pub; cp ../VoodooI2C ../report.txt ../T14-Touchpad.zip .; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/touchpad-rx-out
