@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <stddef.h>
+extern kern_return_t task_read_for_pid(mach_port_name_t, int, mach_port_name_t *);
 #define NI 2048
 static struct { uint64_t lo, hi; char path[512], uuid[33]; } im[NI]; static int ni;
 static task_t T;
@@ -46,7 +48,7 @@ int main(int c, char **v) {
     char p[PROC_PIDPATHINFO_MAXSIZE] = ""; proc_pidpath(pid, p, sizeof p); printf("pid %d %s\n", pid, p);
     // the big system libraries of the graphics process, so that dladdr() knows their names
     for (const char **l = (const char *[]){ "/System/Library/Frameworks/WebKit.framework/WebKit", "/System/Library/Frameworks/Metal.framework/Metal", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", "/System/Library/Frameworks/CoreMedia.framework/CoreMedia", "/System/Library/Frameworks/AVFoundation.framework/AVFoundation", "/System/Library/Frameworks/CoreImage.framework/CoreImage", "/System/Library/Frameworks/IOSurface.framework/IOSurface", 0 }; *l; l++) dlopen(*l, RTLD_LAZY);
-    kern_return_t k = task_read_for_pid(mach_task_self(), pid, &T); if (k) { printf("no access to the process (%d %s)\n", k, mach_error_string(k)); return 1; }
+    kern_return_t k = task_read_for_pid(mach_task_self(), pid, &T); if (k) k = task_for_pid(mach_task_self(), pid, &T); if (k) { printf("no access to the process (%d %s)\n", k, mach_error_string(k)); return 1; }
     images(); printf("%d images\n", ni);
     thread_act_array_t th; mach_msg_type_number_t n = 0; if ((k = task_threads(T, &th, &n))) { printf("no threads (%d)\n", k); return 1; }
     uint64_t *cpu = calloc(n, 8), *was = calloc(n, 8); char (*nm)[64] = calloc(n, 64);
