@@ -370,10 +370,10 @@ index 0000000..97e32dd
 +    printf("%d checks, %d failed\n", checks, bad); return bad != 0;
 +}
 diff --git a/kexts/XeGfxAGDC/nvrm-agdc.cpp b/kexts/XeGfxAGDC/nvrm-agdc.cpp
-index ea32348..4dc0e22 100644
+index a955eb6..a380d29 100644
 --- a/kexts/XeGfxAGDC/nvrm-agdc.cpp
 +++ b/kexts/XeGfxAGDC/nvrm-agdc.cpp
-@@ -326,6 +326,21 @@ static void nvdaAgdcScan(IOService *pci)
+@@ -335,6 +335,21 @@ static void nvdaAgdcScan(IOService *pci)
          f->retain(); tab[ix] = f;
      }
      it->release();
@@ -396,7 +396,7 @@ index ea32348..4dc0e22 100644
      for (unsigned i = n; i < kAgdcMaxFB; i++) if (tab[i]) {
          hole++; SCANLOG("slot %u (id %#llx) sits beyond a hole at slot %u: left out", i, (unsigned long long)tab[i]->getRegistryEntryID(), n);
 diff --git a/kexts/XeGfxAccel/accel/nvrm-accel.cpp b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
-index 5b7a5b9..66d3a7a 100644
+index e4c7fc0..2eca53f 100644
 --- a/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 +++ b/kexts/XeGfxAccel/accel/nvrm-accel.cpp
 @@ -55,6 +55,9 @@ static bool xeaccel_verbose() { static int v = -1; if (v < 0) { int x = 0; v = P
@@ -489,7 +489,7 @@ index 5b7a5b9..66d3a7a 100644
  #endif
          triggerLocked(how);
      }
-@@ -1187,6 +1209,11 @@ public:
+@@ -1192,6 +1214,11 @@ public:
                  fBootNote = addMatchingNotification(gIOFirstPublishNotification, bm, &NVAccel::fbPublished, this, nullptr, 0);
                  bm->release();
              }
@@ -501,7 +501,7 @@ index 5b7a5b9..66d3a7a 100644
              OSDictionary *fbm = nullptr;
  #elif defined(NMX_ACCEL)
              // AMD/Intel: the Metal device is for apps; WindowServer draws into NMXGPU's framebuffer, and the plugin copies
-@@ -2001,7 +2028,8 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
+@@ -2006,7 +2033,8 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
  extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_tile_ok, sysctl__debug_xeaccel_iop_xe_tile_copied;
  extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
  extern struct sysctl_oid sysctl__debug_xeaccel_colour, sysctl__debug_xeaccel_colour_vid, sysctl__debug_xeaccel_colour_err, sysctl__debug_xeaccel_colour_dirty;
@@ -511,7 +511,7 @@ index 5b7a5b9..66d3a7a 100644
  static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); boot-arg -xegfxnoflip starts with it off
  static void nvXeVblSysctls(void)
  {
-@@ -2092,23 +2120,34 @@ void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *ar
+@@ -2097,23 +2125,34 @@ void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *ar
  struct thread_call *thread_call_allocate(void (*func)(void *, void *), void *param0);
  int thread_call_enter(struct thread_call *call);
  }
@@ -554,7 +554,7 @@ index 5b7a5b9..66d3a7a 100644
      IOLockUnlock(gXeSwapLock);
      return idle;
  }
-@@ -2208,30 +2247,30 @@ static unsigned nvXeTileCtl(unsigned id, unsigned op)
+@@ -2213,30 +2252,30 @@ static unsigned nvXeTileCtl(unsigned id, unsigned op)
  }
  SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileFlip, "Intel panel frames shown in X tiles");
  SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_copied, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileCopy, "X-tiled panel frames put back in rows and copied instead");
@@ -594,7 +594,7 @@ index 5b7a5b9..66d3a7a 100644
      else if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
      else {
          const size_t row = ((pitch < q.pitch) ? pitch : q.pitch) & ~3u;
-@@ -2370,10 +2409,6 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LO
+@@ -2375,10 +2414,6 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LO
  // Only the swap worker touches this state, and performTransaction only once the worker is idle.
  static SInt64 gCntXeFlipOk, gCntXeFlipFallback, gCntXeFlipBusy;
  static int gXeFlipUs, gXeFlipUsMax;
@@ -605,7 +605,7 @@ index 5b7a5b9..66d3a7a 100644
  static unsigned long long gXeFlipTick;
  static unsigned gXeFlipLogs;
  #define nvXeFlipLog(...) do { if (gXeFlipLogs < 32) { gXeFlipLogs++; ALOG(__VA_ARGS__); } } while (0)
-@@ -2392,44 +2427,68 @@ static bool nvXeFlipLive(IOService *fb)
+@@ -2397,44 +2432,68 @@ static bool nvXeFlipLive(IOService *fb)
      if (sym) sym->release();
      return live != 0;
  }
@@ -692,7 +692,7 @@ index 5b7a5b9..66d3a7a 100644
      const unsigned id = (unsigned)s->getSurfaceID();
      IOMemoryDescriptor *md = s->getMemoryDescriptor();
      const unsigned n = (unsigned)(((uint64_t)h * pitch + 4095) >> 12);
-@@ -2457,16 +2516,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
+@@ -2462,16 +2521,16 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
          return -1;
      }
      md->retain(); ((OSObject *)s)->retain();
@@ -713,7 +713,7 @@ index 5b7a5b9..66d3a7a 100644
      NVAccel *a = NVAccel::gAccel;
      if (!gIopXeFlip || __atomic_load_n(&gXeFlipTestState, __ATOMIC_ACQUIRE) || !a) return 2;
      if (s->getPixelFormat() != 0x42475241u || (pitch & 63)) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
-@@ -2475,31 +2534,32 @@ static int nvXeFlipFrame(void)
+@@ -2480,31 +2539,32 @@ static int nvXeFlipFrame(void)
      q.version = NVRM_VRAM_ABI_VERSION;
      if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || w != q.width || h != q.height) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
      if (!nvXeSwapWaitGpu(s)) return 1;
@@ -754,7 +754,7 @@ index 5b7a5b9..66d3a7a 100644
      const SInt64 n = OSAddAtomic64(1, &gCntXeFlipOk);
      if (n < 3 || n == 600) ALOG("iop: xe flip #%lld: surface %u on the panel in %d us%s", (long long)n + 1, (unsigned)s->getSurfaceID(), gXeFlipUs, live ? "" : " (not live yet)");
      return 0;
-@@ -2562,24 +2622,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
+@@ -2567,24 +2627,25 @@ static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
      if (logs < 12) { logs++; ALOG("iop: colour bits %#x: linearization %u, gamma %u (first %08x last %08x), matrix %08x %08x %08x / %08x %08x %08x / %08x %08x %08x + %08x %08x %08x -> 0x%x", d,
          c->preN, c->postN, c->postN ? c->post[0][1] : 0, c->postN ? c->post[c->postN - 1][1] : 0, c->m[0], c->m[1], c->m[2], c->m[4], c->m[5], c->m[6], c->m[8], c->m[9], c->m[10], c->m[3], c->m[7], c->m[11], (unsigned)r); }
  }
@@ -790,7 +790,7 @@ index 5b7a5b9..66d3a7a 100644
      IOLockUnlock(gXeSwapLock);
      _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(pipe, nullptr);
      ((OSObject *)s)->release(); fb->release(); pipe->release();
-@@ -2588,14 +2649,15 @@ static void nvXeSwapRun(void *, void *)
+@@ -2593,14 +2654,15 @@ static void nvXeSwapRun(void *, void *)
  // and performTransaction waits for the worker before it maps one.
  static bool nvXeSwapStart(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch, unsigned turn)
  {
@@ -813,7 +813,7 @@ index 5b7a5b9..66d3a7a 100644
      return true;
  }
  #endif
-@@ -2633,12 +2695,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2638,12 +2700,12 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
      }
  
  #ifdef NMX_XEGFX
@@ -828,7 +828,7 @@ index 5b7a5b9..66d3a7a 100644
  #else
      const bool worker = false;
  #endif
-@@ -2676,7 +2738,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2681,7 +2743,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
          if (!worker) {
              // a copied frame is read here, so its GPU work must be done first
  #ifdef NMX_XEGFX
@@ -837,7 +837,7 @@ index 5b7a5b9..66d3a7a 100644
  #endif
              nvSurfWaitReady(s->getSurfaceID());
              if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
-@@ -2712,7 +2774,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+@@ -2717,7 +2779,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
  
      nvAccelIopHome(fb, head);
  #ifdef NMX_XEGFX
@@ -1737,7 +1737,7 @@ index 0000000..1307763
 +0x4010004,0xfffffffe,0x5f084,
 +};
 diff --git a/kexts/XeGfxIntelFB/intelfb.cpp b/kexts/XeGfxIntelFB/intelfb.cpp
-index 479a944..239137d 100644
+index 6dcb1ec..e6ea79f 100644
 --- a/kexts/XeGfxIntelFB/intelfb.cpp
 +++ b/kexts/XeGfxIntelFB/intelfb.cpp
 @@ -32,6 +32,7 @@ static const char *xifbModelName(uint16_t dev)
@@ -1789,7 +1789,7 @@ index 479a944..239137d 100644
      return nullptr;
  }
  #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
-@@ -523,8 +535,15 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
+@@ -528,8 +540,15 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
  };
  #define XIFB_SLEEP_N (sizeof kXifbSleepRegs / sizeof kXifbSleepRegs[0])
  
@@ -1805,7 +1805,7 @@ index 479a944..239137d 100644
      uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0, fMmW = 0, fMmH = 0;
      IOMemoryMap *fMmio = nullptr; volatile uint32_t *fR = nullptr;
      IOBufferMemoryDescriptor *fCurMem = nullptr; IOMemoryMap *fCurMap = nullptr; uint32_t *fCurKva = nullptr;
-@@ -704,6 +723,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -723,6 +742,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      // --- screen power (see XIFB_PW_WM) ---
      uint32_t fCurBlocks = 32, fLat[XIFB_WM_LEVELS] = {}, fSagvUs = 0, fWmP[XIFB_WM_LEVELS] = {}, fWmC[XIFB_WM_LEVELS] = {}, fWmFw[XIFB_WM_LEVELS] = {};
      unsigned fWmLevels = 0, fWmTop = 0;          // levels this display has; the highest usable one, 0 for none
@@ -1813,7 +1813,7 @@ index 479a944..239137d 100644
      uint32_t fPower = 0, fFwClkreq = 0, fFwDcpr2 = 0;
      IOLock *fPowerLock = nullptr;
      static XeGfxIntelFramebuffer *gFb;
-@@ -732,7 +752,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -751,7 +771,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
              !(fWmFw[0] & (1u << 31))) return;
          const uint32_t khz = fT[NVK5_T_PCLK] / 1000, ht = fT[NVK5_T_HTOT];
          uint32_t cur = 32;
@@ -1823,7 +1823,7 @@ index 479a944..239137d 100644
              const XifbWm p = xifbWmLevel(w, ht, khz, fLat[i], max), c = xifbWmLevel(XIFB_CUR_DIM, ht, khz, fLat[i], max);
              const uint32_t share = c.need > cur ? c.need : cur;
              if (!p.need || !c.need || p.need + share > size) break;
-@@ -746,9 +768,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -765,9 +787,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
          if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
          if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
@@ -1837,7 +1837,7 @@ index 479a944..239137d 100644
          if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
          if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
          if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
-@@ -758,6 +782,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -777,6 +801,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
          // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
          if ((v & XIFB_PW_DC) && (!(v & XIFB_PW_PSR) || !(v & XIFB_PW_DMC) || !(v & XIFB_PW_WELLS))) return kIOReturnBadArgument;
@@ -1845,7 +1845,7 @@ index 479a944..239137d 100644
          IOLockLock(fPowerLock);
          IOReturn res = kIOReturnSuccess;
          // DC states off before anything else changes (i915 holds the DC_off well around display programming)
-@@ -776,7 +801,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -795,7 +820,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          }
          if ((v ^ fPower) & XIFB_PW_DMC) {
              if (v & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) { IOLockUnlock(fPowerLock); return kIOReturnError; } }
@@ -1854,7 +1854,7 @@ index 479a944..239137d 100644
          }
          // only the bits concerned, and back to what the firmware had in them
          if ((v ^ fPower) & XIFB_PW_MEMUP) wr(XIFB_CLKREQ, (rd(XIFB_CLKREQ) & ~2u) | (v & XIFB_PW_MEMUP ? 0 : fFwClkreq & 2u));
-@@ -806,6 +831,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -826,6 +851,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          if (!xifbDpcd(0x2009, &l, false)) l = 0;                   // DP_SYNCHRONIZATION_LATENCY_IN_SINK
          fPsrVer = v; fPsrCaps = c; fPsrTps3 = d & 0x40; fPsrSync = l & 0xf;
          if (!v) { fPsrErr = 3; return false; }
@@ -1866,7 +1866,7 @@ index 479a944..239137d 100644
          return true;
      }
      bool psrEnable() {
-@@ -818,6 +848,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -838,6 +868,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          b |= 0x01; if (!xifbDpcd(0x170, &b, true)) { fPsrErr = 4; return false; }
          // exits on memory-up, hotplug, LPSP and the sleep timer masked, as i915 does below display 20
          fPsrDbgFw = rd(XIFB_PSR_DBG); wr(XIFB_PSR_DBG, (1u << 28) | (1u << 27) | (1u << 26) | (1u << 25));
@@ -1874,7 +1874,7 @@ index 479a944..239137d 100644
          uint32_t idle = 6; if (fPsrSync + 1u > idle) idle = fPsrSync + 1u; if (idle > 15) idle = 15;
          // enable, max sleep 0x1f, CRC, TP1 and TP2/TP3 2500 us (i915's safest times), TP3 when the sink has it
          fPsrCtlSet = (1u << 31) | (0x1fu << 20) | (1u << 10) | (2u << 8) | (2u << 4) | idle | (fPsrTps3 ? 1u << 11 : 0);
-@@ -856,6 +887,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -876,6 +907,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          for (int i = 0; i < 2000 && (rd(XIFB_PSR_STATUS) >> 29); i++) IOSleep(1);   // back to idle (i915 waits 2 s)
          uint8_t z = 0; xifbDpcd(0x170, &z, true);
          if (fPsrDbgFw || fPsrCtlSet) wr(XIFB_PSR_DBG, fPsrDbgFw);
@@ -1882,9 +1882,9 @@ index 479a944..239137d 100644
      }
      // ---- DC5/DC6 (i915 gen9_set_dc_state / gen9_write_dc_state: the DMC may hold the old value, so rewrite until it sticks) ----
      bool dcSet(uint32_t st) {
-@@ -915,6 +947,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
-         fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
-         if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
+@@ -959,6 +991,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+         if (lost) fLostCurN++;
+         return lost;
      }
 +    // Display 13 keeps the DC states off while the panel is down: its pipe's well stays requested here, and pipe A's DMC,
 +    // which would keep that well's registers across DC5/DC6, stops with the pipe. System sleep uses DC9 (xifb_dc13.h).
@@ -1892,7 +1892,7 @@ index 479a944..239137d 100644
      // with fPowerLock held
      bool panelDown() {
          if (fPanelOff) return true;
-@@ -950,10 +985,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -997,10 +1032,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          wr(0x164280, rd(0x164280) | (1u << 10));
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 31)); waitReg(pllEn(s.dpll), 1u << 30, 0, 5);
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 27)); waitReg(pllEn(s.dpll), 1u << 26, 0, 5);
@@ -1905,7 +1905,7 @@ index 479a944..239137d 100644
          XIFBLOG("panel: off in %u ms (pp %08x ddi %08x func %08x pll%u %08x, dpcd bw %02x lanes %02x rate %02x set %02x %02x %02x %02x)",
                  fPanelDownMs, s.pp, s.ddi, s.func, s.dpll, s.pll, fPnlDpcd[0], fPnlDpcd[1], fPnlDpcd[4], fPnlDpcd[5], fPnlDpcd[6],
                  fPnlDpcd[7], fPnlDpcd[8]);
-@@ -1009,6 +1045,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1062,6 +1098,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // AUX A and DDI A IO power wells requested by the driver (the WEX lesson: without AUX A power the sink is mute)
          wr(0x45444, rd(0x45444) | 2u); wr(0x45454, rd(0x45454) | 2u);
          waitReg(0x45444, 1u, 1u, 10); waitReg(0x45454, 1u, 1u, 10);
@@ -1913,15 +1913,15 @@ index 479a944..239137d 100644
          // PLL: power, settings, enable, lock (icl_pll_enable)
          wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 27));
          if (!waitReg(pllEn(s.dpll), 1u << 26, 1u << 26, 5)) fPanelErr = 2;
-@@ -1090,6 +1127,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1156,6 +1193,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void dc13Up() {
          Dc13Io io = { this };
-         xifbDc13Up(io, fDc13); fDc9Err = fDc13.err; fDc9On = false; fDc13Pipe = true;
+         xifbDc13Up(io, fDc13, gRestore & 2 ? &fPhyKept : nullptr, &fSeqKept); lostPhy(fDc13.phyLost); fDc9Err = fDc13.err; fDc9On = false; fDc13Pipe = true;
 +        if (fPower & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) fDc9Err |= 0x100; }   // its program went with PW_1
          XIFBLOG("power: display core back from DC9 (display 13), wells %08x fuses %08x cdclk %08x/%08x dbuf %08x %08x %08x %08x, %u settings lost, err %x",
                  rd(0x45404), rd(XIFB_FUSE_STATUS), rd(0x46070), rd(0x46000), rd(0x45008), rd(0x44fe8), rd(0x44300), rd(0x44304), fDc13.lost, fDc9Err);
      }
-@@ -1141,6 +1179,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1209,6 +1247,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void refclkSet(bool on) {
          if (!fPowerLock) return;
          IOLockLock(fPowerLock);
@@ -1929,7 +1929,7 @@ index 479a944..239137d 100644
          if (on && !fRefclkSet && (fPower & XIFB_PW_DC9)) dc9Down();
          if (on && !fRefclkSet) {
              fRefclkSaved = rd(XIFB_SCHICKEN1);
-@@ -1334,6 +1373,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1402,6 +1441,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      void wmWrite(uint32_t v) {
          unsigned top = v & XIFB_PW_WM ? fWmTop : 0;
          if (((v >> 8) & 15) && ((v >> 8) & 15) < top) top = (v >> 8) & 15;
@@ -1937,7 +1937,7 @@ index 479a944..239137d 100644
          IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
          for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_CUR_WM0 + 4 * i, i <= top ? fWmC[i] : 0);
          if (fCurDdb) wr(XIFB_CUR_BASE, rd(XIFB_CUR_BASE));
-@@ -1341,8 +1381,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1409,8 +1449,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
          IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
      }
@@ -1948,7 +1948,7 @@ index 479a944..239137d 100644
      int fDmcResult = -1;
      uint32_t fFwWells = 0;
      // --- black screen for a test (XIFB_PW_BLANK) ---
-@@ -1429,8 +1469,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1497,8 +1537,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                  rd(XIFB_CUR_BUF), rd(XIFB_DBUF_S0), rd(XIFB_DBUF_S1));
          return true;
      }
@@ -1966,7 +1966,7 @@ index 479a944..239137d 100644
          static const uint32_t trans[] = { 0x71008, 0x72008, 0x73008 };
          for (uint32_t t : trans) if (rd(t) & 0x80000000u) return false;
          for (int i = 4; i >= 1; i--) {
-@@ -1445,6 +1494,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1513,6 +1562,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
      }
      // hsw_power_well_enable(): first to last, each after the previous gate's fuses, up to 20 ms for the well
      void wellsRestore() {
@@ -1979,7 +1979,7 @@ index 479a944..239137d 100644
          for (int i = 1; i <= 4; i++) {
              const uint32_t req = 2u << (2 * i);
              if (!(fFwWells & req) || (rd(XIFB_PWR_DRIVER) & req)) continue;
-@@ -1456,11 +1511,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1524,11 +1579,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          XIFBLOG("power: wells back as the firmware left them, driver %08x", rd(XIFB_PWR_DRIVER));
      }
      void dmcHandlersOff() {
@@ -1999,7 +1999,7 @@ index 479a944..239137d 100644
          if (rd(0x45504) & 3) return 1;                                  // DC_STATE_EN: DC5/DC6 on
          dmcHandlersOff();
          for (uint32_t i = 0; i < f->words; i++) wr(f->start + 4 * i, f->prog[i]);
-@@ -1484,7 +1547,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
+@@ -1552,7 +1615,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
          // display microcontroller: SSP/HTP are 0 when no firmware was loaded; DC_STATE_EN; DC5/DC6 entry counts (display 12)
          o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
                        rd(0x45504), fDmcResult);
@@ -2009,7 +2009,7 @@ index 479a944..239137d 100644
          o += snprintf(b + o, n - o, " | qgv global %08x dclk %u %u %u %u psf %08x request %03x reply %08x tries %d", fQgvGlobal, fQgvDclk[0],
                        fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
          o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
-@@ -1504,6 +1568,7 @@ public:
+@@ -1574,6 +1638,7 @@ public:
      static int panelTestCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
      static int gMuxBackS;
      static int muxCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
@@ -2017,7 +2017,7 @@ index 479a944..239137d 100644
      static int muxInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
      static int muxBackCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
  private:
-@@ -1681,7 +1746,7 @@ public:
+@@ -1765,7 +1830,7 @@ public:
          // nothing here touches the registers from now on: XeGfx may have asked for the PCI function in D3 (xegfxpm=2)
          if (ord == 0 && fDc9On && !fDc9Err && xgD3Down(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN, XG_D3_GPU))
              XIFBLOG("power: the GPU and the display are down, PCI function to D3");
@@ -2026,7 +2026,7 @@ index 479a944..239137d 100644
              IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
          }
          if (fMuxLock) IOLockUnlock(fMuxLock);
-@@ -1967,7 +2032,7 @@ private:
+@@ -2054,7 +2119,7 @@ private:
          }
          // a higher clock at the old voltage is not kept
          if (fCdErr == 4 && khz > was) { if (cdPll(wasRatio)) { wr(0x46000, wasCtl); fCdKhz = was; } }
@@ -2035,7 +2035,7 @@ index 479a944..239137d 100644
          if (!alreadyOff) panelUp();
          IOLockUnlock(fPowerLock);
          note("XeFBClock", "%u -> %u kHz, now %u, error %d (pll %08x ctl %08x)", was, khz, fCdKhz, fCdErr, rd(0x46070), rd(0x46000));
-@@ -2533,7 +2598,10 @@ public:
+@@ -2629,7 +2694,10 @@ public:
          powerNote();
          powerStart();
          if (!fVblLock) fVblLock = IOLockAlloc();
@@ -2047,7 +2047,7 @@ index 479a944..239137d 100644
      }
      bool hasDDCConnect(IOIndex ci) override { return fMux.offline ? false : fEdidLen ? true : IONDRVFramebuffer::hasDDCConnect(ci); }
      IOReturn getDDCBlock(IOIndex ci, UInt32 block, IOSelect type, IOOptionBits opt, UInt8 *data, IOByteCount *len) override {
-@@ -2664,6 +2732,7 @@ public:
+@@ -2763,6 +2831,7 @@ public:
  };
  
  OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
@@ -2055,7 +2055,7 @@ index 479a944..239137d 100644
  XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
  int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
  int XeGfxIntelFramebuffer::gScalerFix = 7;
-@@ -2744,7 +2813,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
+@@ -2847,7 +2916,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
              XeGfxIntelFramebuffer::muxInfoCtl, "A", "where the built-in panel is and how the last change went");
  int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
  {
@@ -2064,10 +2064,10 @@ index 479a944..239137d 100644
      b[0] = 0; if (gFb) gFb->powerInfo(b, n);
      const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
  }
-@@ -2775,6 +2844,20 @@ int XeGfxIntelFramebuffer::sleepInfoCtl(struct sysctl_oid *oidp, void *arg1, int
+@@ -2902,6 +2971,20 @@ int XeGfxIntelFramebuffer::auxInfoCtl(struct sysctl_oid *oidp, void *arg1, int a
  }
- SYSCTL_PROC(_debug, OID_AUTO, xefb_sleep_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
-             XeGfxIntelFramebuffer::sleepInfoCtl, "A", "sleep diagnostic (-xefbsleep): display registers on the way down and up");
+ SYSCTL_PROC(_debug, OID_AUTO, xefb_aux_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
+             XeGfxIntelFramebuffer::auxInfoCtl, "A", "brightness over AUX: how often the panel had to be told again after a wake");
 +int XeGfxIntelFramebuffer::hdmiCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 +{
 +    int v = xifbHdmiState(), e = sysctl_handle_int(oidp, &v, 0, req);
@@ -2085,10 +2085,10 @@ index 479a944..239137d 100644
  // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
  void XeGfxIntelFramebuffer::powerStart()
  {
-@@ -2791,6 +2874,7 @@ void XeGfxIntelFramebuffer::powerStart()
-     if (PE_parse_boot_argn("xeintelfbpipemisc", &misc, sizeof misc) && misc == 1 && miscCapable())
-         if (IOLock *l = flipLock()) { IOLockLock(l); gPipeMisc = 1; miscWrite(); IOLockUnlock(l); }
+@@ -2920,6 +3003,7 @@ void XeGfxIntelFramebuffer::powerStart()
      sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
+     sysctl_register_oid(&sysctl__debug_xefb_aux); sysctl_register_oid(&sysctl__debug_xefb_aux_info);
+     PE_parse_boot_argn("xeintelfbrestore", &gRestore, sizeof gRestore); sysctl_register_oid(&sysctl__debug_xefb_restore);
 +    if (isDisplay13()) sysctl_register_oid(&sysctl__debug_xefb_hdmi);
      sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
      uint32_t v = 0;
@@ -3204,3 +3204,1022 @@ index 0000000..caf453d
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main) { XeGfxIntelHDMIFramebuffer::create(main); }
 +int xifbHdmiState() { return XeGfxIntelHDMIFramebuffer::state(); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }
+diff --git a/plugin/NVMTLObjects.m b/plugin/NVMTLObjects.m
+index 5fc2d53..c85cad1 100644
+--- a/plugin/NVMTLObjects.m
++++ b/plugin/NVMTLObjects.m
+@@ -135,6 +135,7 @@ extern uint64_t (*nvmtl_res2_evict_hook)(uint64_t want);
+ #include "nvmtl_env_knobs.h"
+ #include "nvmtl_devtmp.h"
+ #include "nvmtl_repeat_bind.h"
++#include "nvmtl_blit_fit.h"
+ #include "nvmtl_late_frames.h"
+ #include <IOKit/IOKitLib.h>
+ #include "nvmtl_fps_limit.h"
+@@ -7810,6 +7811,15 @@ static NVMTLTexture *nvmtl_rb_temp(NVMTLCommandBuffer *cb, id<MTLDevice> dev, NS
+     return t;
+ }
+ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbSwap; }
++// The part of a copy's region that lies inside a texture's level (nvmtl_blit_fit.h).
++static MTLSize nvmtl_blit_size(NVMTLTexture *t, NSUInteger level, MTLOrigin o, MTLSize z, const char *what) {
++    const nvk_image *i = [t nvi]; if (!i || !i->w || !i->h) return z;
++    const MTLSize f = MTLSizeMake(nvmtl_blit_fit(o.x, z.width, i->w, level + t->_baseLevel), nvmtl_blit_fit(o.y, z.height, i->h, level + t->_baseLevel), z.depth);
++    if (f.width != z.width || f.height != z.height)
++        nvlog("%s: region %lux%lu at (%lu,%lu) cut to the %lux%lu inside a %ux%u texture", what, (unsigned long)z.width, (unsigned long)z.height,
++              (unsigned long)o.x, (unsigned long)o.y, (unsigned long)f.width, (unsigned long)f.height, i->w, i->h);
++    return f;
++}
+ @implementation NVMTLBlitCommandEncoder
+ - (unsigned long long)globalTraceObjectID { return nvmtl_global_trace_id(self); }
+ - (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)dst
+@@ -7839,6 +7849,7 @@ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbS
+     NVMTLTexture *s = (NVMTLTexture *)src, *d = (NVMTLTexture *)dst;
+     if (d && dl + d->_baseLevel > 0) (d->_parent ?: d)->_mipsWritten = YES;
+     if (!s || !d) { nvlog("blit copyFromTexture: nil"); return; }
++    size = nvmtl_blit_size(s, sl, so, size, "blit copyFromTexture"); size = nvmtl_blit_size(d, dl, dof, size, "blit copyFromTexture");
+     if (sl >= s.mipmapLevelCount || dl >= d.mipmapLevelCount || ss >= nvmtl_texture_slice_count(s) || ds >= nvmtl_texture_slice_count(d)) {
+         nvlog("blit copyFromTexture: subresource outside view"); return;
+     }
+@@ -7976,6 +7987,7 @@ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbS
+     NVMTL_HZ_BLIT(src, dst);   // hazard model: a tracked blit
+     NVMTLBuffer *b = (NVMTLBuffer *)src; NVMTLTexture *t = (NVMTLTexture *)dst;
+     if (!b || !t) { nvlog("blit copyFromBuffer:toTexture: nil"); return; }
++    if (row) { if (!img) img = row * size.height; size = nvmtl_blit_size(t, dl, dof, size, "blit copyFromBuffer:toTexture"); }   // without a pitch the rows follow the width: left as it is
+     if (!_cb->_resources) _cb->_resources = [NVMTLResSet new];
+     [_cb->_resources addObject:b];
+     [_cb->_resources addObject:t];
+@@ -8038,6 +8050,7 @@ destinationBytesPerImage:(NSUInteger)img { NVPROF(NVP2_ENC);
+     NVMTL_HZ_BLIT(src, dst);   // hazard model: a tracked blit
+     NVMTLTexture *t = (NVMTLTexture *)src; NVMTLBuffer *b = (NVMTLBuffer *)dst;
+     if (!t || !b) { nvlog("blit copyFromTexture:toBuffer: nil"); return; }
++    if (row) { if (!img) img = row * size.height; size = nvmtl_blit_size(t, sl, so, size, "blit copyFromTexture:toBuffer"); }
+     if (!_cb->_resources) _cb->_resources = [NVMTLResSet new];
+     [_cb->_resources addObject:t];
+     [_cb->_resources addObject:b];
+diff --git a/plugin/nvmtl_blit_fit.h b/plugin/nvmtl_blit_fit.h
+new file mode 100644
+index 0000000..12b93ad
+--- /dev/null
++++ b/plugin/nvmtl_blit_fit.h
+@@ -0,0 +1,14 @@
++/* nvmtl_blit_fit.h - a blit whose region is larger than the texture level it names.
++   Metal calls such a copy invalid, but Apple's drivers copy the part that fits, and apps rely on it: Affinity keeps one
++   512x512 staging buffer for every canvas tile and names all of it for a 308x308 tile. Refusing the copy left the tile empty.
++   Only a region that begins inside the texture is cut; one that begins outside it is left for the checks that refuse it. */
++#ifndef NVMTL_BLIT_FIT_H
++#define NVMTL_BLIT_FIT_H
++#include <stdint.h>
++/* `size` texels from `origin`, along an edge of `extent` texels at level 0: what fits at `level` */
++static inline uint64_t nvmtl_blit_fit(uint64_t origin, uint64_t size, uint32_t extent, uint64_t level)
++{
++    uint64_t edge = level < 32 ? extent >> level : 0; if (!edge) edge = 1;
++    return origin < edge && size > edge - origin ? edge - origin : size;
++}
++#endif
+diff --git a/translator/translator/Cargo.toml b/translator/translator/Cargo.toml
+index 7b08374..a56287c 100644
+--- a/translator/translator/Cargo.toml
++++ b/translator/translator/Cargo.toml
+@@ -31,6 +31,7 @@ path = "src/lib.rs"
+ [dependencies]
+ spirv = "0.4.0"
+ wait-timeout = "0.2"
++memchr = "2"
+ # In-process SPIR-V validation (the same crate and version the wrapper already uses in its tests).
+ spirv-tools = "0.13.3"
+ serde = { version = "1", features = ["derive"], optional = true }
+diff --git a/translator/translator/src/native/cfg/graph.rs b/translator/translator/src/native/cfg/graph.rs
+index d423b73..fa8d0de 100644
+--- a/translator/translator/src/native/cfg/graph.rs
++++ b/translator/translator/src/native/cfg/graph.rs
+@@ -1,6 +1,8 @@
+ use super::blocks::block_successors;
+ use super::BodyBlock;
+ use crate::fxhash::{HashMap, HashSet};
++use std::cell::{OnceCell, RefCell};
++use std::rc::Rc;
+ 
+ #[cfg(test)]
+ thread_local! {
+@@ -19,27 +21,90 @@ pub(in crate::native) fn cfg_builds_during<T>(work: impl FnOnce() -> T) -> (T, u
+     (value, CFG_BUILDS.with(std::cell::Cell::get) - before)
+ }
+ 
++/// The control flow of a list of blocks: their names, in order, and the labels each terminator names. Everything here is
++/// derived from those two, so it never changes once built and the answers asked of it are kept with it.
+ pub(in crate::native) struct Cfg {
+     pub(in crate::native) entry: String,
+     pub(in crate::native) successors: HashMap<String, Vec<String>>,
+     pub(in crate::native) predecessors: HashMap<String, Vec<String>>,
+     names: HashSet<String>,
+     order: Vec<String>,
++    dominators: OnceCell<Dominators>,
++    pub(super) forest: OnceCell<super::loopforest::LoopForest>,
++    pub(super) post_idoms: RefCell<Vec<(CutEdges, Rc<HashMap<String, String>>)>>,
++}
++/// Edges (from, to) a post-dominance question leaves out.
++pub(super) type CutEdges = HashSet<(String, String)>;
++
++/// Graphs already built during the translation in progress. The structured planner asks for the graph, the loop forest and
++/// the post-dominators of the same blocks again and again while it tries one plan after another: over four in five of those
++/// analyses repeated an earlier one on MLX's kernels, and they were half of the translation. On only while a `ParseScope` is
++/// held, which empties it at its end. An entry keeps its whole input, so a hash collision cannot serve another graph.
++#[derive(Default)]
++struct Built {
++    graphs: HashMap<u64, Vec<(Vec<Vec<String>>, Rc<Cfg>)>>,
++    blocks: usize,
++}
++/// Blocks held by the kept graphs before the table is emptied and begins again.
++const MAX_KEPT_BLOCKS: usize = 60_000;
++thread_local! {
++    static BUILT: RefCell<Built> = RefCell::new(Built::default());
++}
++pub(crate) fn forget_graphs() {
++    BUILT.with(|built| *built.borrow_mut() = Built::default());
+ }
+ 
+ impl Cfg {
+-    pub(in crate::native) fn from_blocks(blocks: &[BodyBlock]) -> Option<Cfg> {
++    pub(in crate::native) fn from_blocks(blocks: &[BodyBlock]) -> Option<Rc<Cfg>> {
++        if blocks.is_empty() {
++            return None;
++        }
++        let targets: Vec<Vec<String>> = blocks.iter().map(block_successors).collect();
++        if !crate::native::ir::parse_cache::is_active() {
++            return Self::build(blocks, &targets).map(Rc::new);
++        }
++        let key = {
++            use std::hash::{Hash, Hasher};
++            let mut hasher = crate::fxhash::FxHasher::default();
++            for (block, to) in blocks.iter().zip(&targets) {
++                block.name.hash(&mut hasher);
++                to.hash(&mut hasher);
++            }
++            hasher.finish()
++        };
++        let known = BUILT.with(|built| {
++            built.borrow().graphs.get(&key)?.iter().find_map(|(to, cfg)| {
++                (cfg.order.len() == blocks.len()
++                    && cfg.order.iter().zip(blocks).all(|(name, block)| *name == block.name)
++                    && *to == targets)
++                    .then(|| cfg.clone())
++            })
++        });
++        if known.is_some() {
++            return known;
++        }
++        let cfg = Rc::new(Self::build(blocks, &targets)?);
++        BUILT.with(|built| {
++            let mut built = built.borrow_mut();
++            if built.blocks + blocks.len() > MAX_KEPT_BLOCKS {
++                *built = Built::default();
++            }
++            built.blocks += blocks.len();
++            built.graphs.entry(key).or_default().push((targets, cfg.clone()));
++        });
++        Some(cfg)
++    }
++
++    fn build(blocks: &[BodyBlock], targets: &[Vec<String>]) -> Option<Cfg> {
+         #[cfg(test)]
+         cfg_builds_bump();
+         let entry = blocks.first()?.name.clone();
+         let names: HashSet<String> = blocks.iter().map(|b| b.name.clone()).collect();
+         let successors: HashMap<String, Vec<String>> = blocks
+             .iter()
+-            .map(|b| {
+-                let s = block_successors(b)
+-                    .into_iter()
+-                    .filter(|t| names.contains(t.as_str()))
+-                    .collect();
++            .zip(targets)
++            .map(|(b, to)| {
++                let s = to.iter().filter(|t| names.contains(t.as_str())).cloned().collect();
+                 (b.name.clone(), s)
+             })
+             .collect();
+@@ -58,6 +123,9 @@ impl Cfg {
+             predecessors,
+             names,
+             order: blocks.iter().map(|b| b.name.clone()).collect(),
++            dominators: OnceCell::new(),
++            forest: OnceCell::new(),
++            post_idoms: RefCell::new(Vec::new()),
+         })
+     }
+ 
+@@ -80,14 +148,18 @@ impl Cfg {
+     }
+ 
+     pub(in crate::native) fn dominators(&self) -> Dominators {
+-        let (idom, intervals) = named_dominators(&self.order, |name| {
+-            self.successors.get(name).map(Vec::as_slice).unwrap_or(&[])
+-        });
+-        Dominators {
+-            idom,
+-            intervals,
+-            pass_throughs: HashMap::default(),
+-        }
++        self.dominators
++            .get_or_init(|| {
++                let (idom, intervals) = named_dominators(&self.order, |name| {
++                    self.successors.get(name).map(Vec::as_slice).unwrap_or(&[])
++                });
++                Dominators {
++                    idom: Rc::new(idom),
++                    intervals: Rc::new(intervals),
++                    pass_throughs: HashMap::default(),
++                }
++            })
++            .clone()
+     }
+ }
+ 
+@@ -132,8 +204,8 @@ pub(super) fn named_dominators<'a>(
+ 
+ #[derive(Clone, Debug, Default)]
+ pub(in crate::native) struct Dominators {
+-    idom: HashMap<String, String>,
+-    intervals: HashMap<String, (usize, usize)>,
++    idom: Rc<HashMap<String, String>>,
++    intervals: Rc<HashMap<String, (usize, usize)>>,
+     pass_throughs: HashMap<String, Vec<String>>,
+ }
+ 
+diff --git a/translator/translator/src/native/cfg/loopforest.rs b/translator/translator/src/native/cfg/loopforest.rs
+index 2bca21d..0e5f370 100644
+--- a/translator/translator/src/native/cfg/loopforest.rs
++++ b/translator/translator/src/native/cfg/loopforest.rs
+@@ -2,6 +2,7 @@ use super::blocks::block_successors;
+ use super::graph::{Cfg, Dominators};
+ use super::BodyBlock;
+ use crate::fxhash::{HashMap, HashSet};
++use std::rc::Rc;
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(in crate::native) struct NaturalLoop {
+@@ -12,9 +13,26 @@ pub(in crate::native) struct NaturalLoop {
+     pub(in crate::native) parent: Option<String>,
+ }
+ 
++/// The natural loops of a graph, shared by everyone who asks for them.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(in crate::native) struct Loops(Rc<Vec<NaturalLoop>>);
++impl std::ops::Deref for Loops {
++    type Target = Vec<NaturalLoop>;
++    fn deref(&self) -> &Vec<NaturalLoop> {
++        &self.0
++    }
++}
++impl<'a> IntoIterator for &'a Loops {
++    type Item = &'a NaturalLoop;
++    type IntoIter = std::slice::Iter<'a, NaturalLoop>;
++    fn into_iter(self) -> Self::IntoIter {
++        self.0.iter()
++    }
++}
++
+ #[derive(Clone, Debug, Default)]
+ pub(in crate::native) struct LoopForest {
+-    pub(in crate::native) loops: Vec<NaturalLoop>,
++    pub(in crate::native) loops: Loops,
+     doms: Dominators,
+ }
+ 
+@@ -109,10 +127,14 @@ pub(in crate::native) fn analyze(blocks: &[BodyBlock]) -> LoopForest {
+         Some(cfg) => cfg,
+         None => return LoopForest::default(),
+     };
++    cfg.forest.get_or_init(|| natural_loops(blocks, &cfg)).clone()
++}
++
++fn natural_loops(blocks: &[BodyBlock], cfg: &Cfg) -> LoopForest {
+     let doms = cfg.dominators();
+ 
+     let mut forest = LoopForest {
+-        loops: Vec::new(),
++        loops: Loops::default(),
+         doms,
+     };
+ 
+@@ -185,19 +207,19 @@ pub(in crate::native) fn analyze(blocks: &[BodyBlock]) -> LoopForest {
+     }
+ 
+     loops.sort_by(|a, b| a.header.cmp(&b.header));
+-    forest.loops = loops;
++    forest.loops = Loops(Rc::new(loops));
+     forest
+ }
+ 
+ pub(in crate::native) fn analyze_reusing_natural_loops(
+     blocks: &[BodyBlock],
+-    loops: &[NaturalLoop],
++    loops: &Loops,
+ ) -> LoopForest {
+     let Some(cfg) = Cfg::from_blocks(blocks) else {
+         return LoopForest::default();
+     };
+     LoopForest {
+-        loops: loops.to_vec(),
++        loops: loops.clone(),
+         doms: cfg.dominators(),
+     }
+ }
+@@ -333,15 +355,24 @@ pub(in crate::native) fn irreducible_regions(blocks: &[BodyBlock]) -> Vec<Irredu
+ 
+ const VIRTUAL_EXIT: &str = "@@virtual_exit";
+ 
+-pub(in crate::native) fn post_idom(blocks: &[BodyBlock]) -> HashMap<String, String> {
++pub(in crate::native) fn post_idom(blocks: &[BodyBlock]) -> Rc<HashMap<String, String>> {
+     post_idom_cut(blocks, &HashSet::default())
+ }
+ 
+-fn post_idom_cut(blocks: &[BodyBlock], cut: &HashSet<(String, String)>) -> HashMap<String, String> {
++fn post_idom_cut(blocks: &[BodyBlock], cut: &HashSet<(String, String)>) -> Rc<HashMap<String, String>> {
+     let cfg = match Cfg::from_blocks(blocks) {
+         Some(cfg) => cfg,
+-        None => return HashMap::default(),
++        None => return Rc::default(),
+     };
++    let known = cfg.post_idoms.borrow().iter().find(|(edges, _)| edges == cut).map(|(_, pidom)| pidom.clone());
++    known.unwrap_or_else(|| {
++        let pidom = Rc::new(post_idom_without(&cfg, cut));
++        cfg.post_idoms.borrow_mut().push((cut.clone(), pidom.clone()));
++        pidom
++    })
++}
++
++fn post_idom_without(cfg: &Cfg, cut: &HashSet<(String, String)>) -> HashMap<String, String> {
+     let fsucc: HashMap<String, Vec<String>> = cfg
+         .successors
+         .iter()
+diff --git a/translator/translator/src/native/inline.rs b/translator/translator/src/native/inline.rs
+index 1143ff1..9a74648 100644
+--- a/translator/translator/src/native/inline.rs
++++ b/translator/translator/src/native/inline.rs
+@@ -480,6 +480,12 @@ fn is_name_char(c: char) -> bool {
+     c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$' || c == '-'
+ }
+ 
++/// Whether `rename_line`, given one value and no label, can change `line`: it holds the value's text, or it may be a block
++/// label (respelled without its `%`), or it has characters outside ASCII (written one byte at a time).
++fn may_name(line: &str, value: &str) -> bool {
++    super::lex::find_text(line, value).is_some() || line.contains(':') || !line.is_ascii()
++}
++
+ fn rename_line(
+     line: &str,
+     value_map: &HashMap<String, String>,
+@@ -1022,10 +1028,13 @@ fn inline_body_to_fixpoint(
+     selected_pointer: Option<&str>,
+ ) -> Option<Vec<String>> {
+     let mut budget = 100_000usize;
++    // what was read before the last call holds none, and inlining it changes nothing above it but phi predecessors
++    let mut from = 0;
+     loop {
+-        let Some(idx) = find_inlinable_call(&body, internal, selected_pointer) else {
++        let Some(idx) = find_inlinable_call(&body[from..], internal, selected_pointer).map(|at| from + at) else {
+             return Some(body);
+         };
++        from = idx;
+         body = inline_one(body, idx, internal, counter, selected_pointer.is_some())?;
+         budget -= 1;
+         if budget == 0 {
+@@ -1154,20 +1163,19 @@ fn inline_one(
+     // predecessor are relabelled wherever they are, including loop headers above the call (a loop whose body was a
+     // call kept its back-edge value under the old label, the emitter dropped it, and the loop never advanced: Blender
+     // Eevee's light loop hung the GPU). The call's own block keeps its label for the lines before the call.
+-    let before: Vec<String> = body[..idx]
+-        .iter()
+-        .map(|l| relabel_phi_preds(l, bcall_label.as_deref(), &cont_label))
+-        .collect();
+-    let after: Vec<String> = body[idx + 1..].to_vec();
+-
+-    let mut after_relabeled: Vec<String> = after
+-        .iter()
+-        .map(|l| relabel_phi_preds(l, bcall_label.as_deref(), &cont_label))
+-        .collect();
++    let call_indent = leading_ws(&body[idx]).to_string();
++    let mut new_body = body;
++    let mut after_relabeled = new_body.split_off(idx + 1);
++    new_body.pop();
++    if let Some(bcall) = bcall_label.as_deref() {
++        for line in new_body.iter_mut().chain(&mut after_relabeled) {
++            if is_phi_line(line) {
++                *line = relabel_phi_preds(line, bcall, &cont_label);
++            }
++        }
++    }
+ 
+-    let mut new_body: Vec<String> = Vec::with_capacity(body.len() + renamed.len() + 4);
+-    new_body.extend(before);
+-    let call_indent = leading_ws(&body[idx]);
++    new_body.reserve(after_relabeled.len() + renamed.len() + 4);
+     new_body.push(format!("{call_indent}br label %{entry_target}"));
+     new_body.extend(renamed);
+     new_body.push(format!("{cont_label}:"));
+@@ -1181,7 +1189,9 @@ fn inline_one(
+             let mut return_value = HashMap::default();
+             return_value.insert(result.clone(), non_void[0].0.clone());
+             for line in &mut after_relabeled {
+-                *line = rename_line(line, &return_value, &HashMap::default());
++                if may_name(line, result) {
++                    *line = rename_line(line, &return_value, &HashMap::default());
++                }
+             }
+         } else {
+             let ret_ty = if !call.ret_ty.is_empty() {
+@@ -1252,7 +1262,9 @@ fn inline_single_block_leaf(
+         }
+         let result_map = crate::fxhash::map_from([(result.clone(), returned)]);
+         for line in &mut after {
+-            *line = rename_line(line, &result_map, &HashMap::default());
++            if may_name(line, result) {
++                *line = rename_line(line, &result_map, &HashMap::default());
++            }
+         }
+     }
+     let mut new_body = Vec::with_capacity(body.len() + replacement.len());
+@@ -1393,13 +1405,8 @@ fn enclosing_block_label(before: &[String]) -> Option<String> {
+     None
+ }
+ 
+-fn relabel_phi_preds(line: &str, bcall: Option<&str>, cont: &str) -> String {
+-    let Some(bcall) = bcall else {
+-        return line.to_string();
+-    };
+-    if !is_phi_line(line) {
+-        return line.to_string();
+-    }
++/// The phi `line` with its entries from block `bcall` coming from `cont` instead.
++fn relabel_phi_preds(line: &str, bcall: &str, cont: &str) -> String {
+     let mut out = String::with_capacity(line.len());
+     let mut rest = line;
+     loop {
+@@ -1434,9 +1441,14 @@ fn relabel_phi_preds(line: &str, bcall: Option<&str>, cont: &str) -> String {
+ }
+ 
+ fn is_phi_line(line: &str) -> bool {
+-    if let Some(eq) = line.trim().find(" = ") {
+-        let rhs = line.trim()[eq + 3..].trim_start();
+-        return rhs.starts_with("phi ") || rhs == "phi";
++    // the first " = " of the trimmed line, found by its rarest character
++    let line = line.trim();
++    let bytes = line.as_bytes();
++    for eq in memchr::memchr_iter(b'=', bytes) {
++        if eq > 0 && bytes[eq - 1] == b' ' && bytes.get(eq + 1) == Some(&b' ') {
++            let rhs = line[eq + 2..].trim_start();
++            return rhs.starts_with("phi ") || rhs == "phi";
++        }
+     }
+     false
+ }
+@@ -2130,6 +2142,41 @@ mod b52_equiv_tests {
+         assert!(parse_call("  %r = callx float @foo(float %x)").is_none());
+     }
+ 
++    #[test]
++    fn a_line_that_cannot_name_a_value_is_left_as_rename_line_leaves_it() {
++        let map = crate::fxhash::map_from([("%7".to_string(), "%new".to_string())]);
++        for line in [
++            "  %8 = add i32 %7, %70", "%70 = add i32 %1, 2", "%7:", "7:", "%b.7:  ; preds = %7", "  br label %7",
++            "  br label 9", "x %7", "call void @f(ptr %77)", "", "é %8", "store i32 %\u{e9}, ptr %8", "!7 = !{i32 1}",
++        ] {
++            let renamed = rename_line(line, &map, &HashMap::default());
++            if !may_name(line, "%7") {
++                assert_eq!(renamed, line);
++            }
++        }
++        for line in ["a = phi i32", "%a = phi", "a== = phi x", "%a =phi x", "= phi x", " = phi x", "%a = b = phi x", "%a  =  phi i32 [", "%a=phi"] {
++            let t = line.trim();
++            let slow = t.find(" = ").is_some_and(|eq| {
++                let rhs = t[eq + 3..].trim_start();
++                rhs.starts_with("phi ") || rhs == "phi"
++            });
++            assert_eq!(is_phi_line(line), slow, "{line:?}");
++        }
++    }
++
++    #[test]
++    fn the_name_table_finds_the_lines_mentions_finds() {
++        let lines = vec![
++            "%a = alloca ptr", "%a.b = load ptr, ptr %a, align 8", "store ptr %a1, ptr %a.b", "call void @f(ptr %a, ptr %a)", "",
++            "br label %\"x y\"", "%\"x y\" = add i32 %1, %10", "%", "%%a", "%a-1 = %a$x", "%a", "é%é %a\u{e9}", "100% %1",
++        ];
++        let table = NameLines::new(lines.clone());
++        for name in ["%a", "%a.b", "%a1", "%1", "%10", "%", "%\"x y\"", "%x", "%a.", "a", "%a-1", "%a$x", "@f", "%é", "%%a"] {
++            let slow: Vec<&str> = lines.iter().copied().filter(|l| mentions(l, name)).collect();
++            assert_eq!(table.of(name), slow, "{name}");
++        }
++    }
++
+     #[test]
+     fn find_dot_inl_is_the_leftmost_occurrence_str_find_gave() {
+         for hay in [
+@@ -2604,11 +2651,12 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
+             .collect()
+     }
+     // used, and only as the address of a pointer load or store, never as the stored value
+-    let pointer_access_only = |body: &[String], name: &str| {
+-        let mut uses = body
+-            .iter()
+-            .map(|line| super::lex::strip_comment(line).trim())
+-            .filter(|t| mentions(t, name) && def_lhs(t) != Some(name))
++    let body_names = NameLines::new(f.body.iter().map(|line| super::lex::strip_comment(line).trim()).collect());
++    let pointer_access_only = |name: &str| {
++        let mut uses = body_names
++            .of(name)
++            .into_iter()
++            .filter(|t| def_lhs(t) != Some(name))
+             .peekable();
+         uses.peek().is_some() && uses.all(|t| {
+             if let Some((_, rest)) = t.split_once(" = ") {
+@@ -2677,7 +2725,7 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
+             // the first member instead: ANGLE fills `array<TextureEnv, 16>` through `bitcast ptr %envs to ptr` for element
+             // 0 and through GEPs for the rest, so element 0 alone was never forwarded and the shader was refused (the
+             // WebGL text renderer of xterm.js picks one of 16 textures; the context was lost).
+-            if base.path.is_empty() && !pointer_access_only(&f.body, name) {
++            if base.path.is_empty() && !pointer_access_only(name) {
+                 continue;
+             }
+             Addr { root: base.root.clone(), root_ty: base.root_ty.clone(), path: base.path.clone(), ty: base.ty.clone(), inbounds: base.inbounds }
+@@ -2746,7 +2794,7 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
+             Addr { root: base.root.clone(), root_ty: base.root_ty.clone(), path, ty, inbounds: inbounds && base.inbounds }
+         };
+         let mut canonical = derived;
+-        if pointer_access_only(&f.body, name) {
++        if pointer_access_only(name) {
+             let mut path = canonical.path.clone();
+             let mut ty = canonical.ty.clone();
+             while !matches!(resolve(&ty, named), Some(LlType::Ptr(_))) {
+@@ -2812,16 +2860,13 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
+     // texture and sampler locals and is never read. Storing an address into such an object is not an escape; counted as
+     // one, the sampler local kept its load, the emitter lost the store of the sampler handle, and the shader read its
+     // sampler index through a null address (a GPU MMU fault in Chrome WebGL2, #419; patch by eisda).
++    let body_names = NameLines::new(f.body.iter().map(|line| line.trim()).collect());
+     let write_only: HashSet<String> = allocas
+         .iter()
+         .filter(|a| {
+             let fields: Vec<&String> = field_of.iter().filter(|(_, (b, _))| b == *a).map(|(g, _)| g).collect();
+             let mut casts: Vec<String> = Vec::new();
+-            for line in &f.body {
+-                let t = line.trim();
+-                if !mentions(t, a) {
+-                    continue;
+-                }
++            for t in body_names.of(a) {
+                 let Some((name, rest)) = t.split_once(" = ") else { return false };
+                 if name == a.as_str() && rest.starts_with("alloca ") {
+                     continue;
+@@ -2835,21 +2880,18 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
+                 }
+                 return false;
+             }
+-            f.body.iter().all(|line| {
+-                let t = line.trim();
+-                let field_ok = fields.iter().all(|g| {
+-                    !mentions(t, g)
+-                        || t.split_once(" = ").is_some_and(|(n, _)| n == g.as_str())
++            let fields_ok = fields.iter().all(|g| {
++                body_names.of(g).into_iter().all(|t| {
++                    t.split_once(" = ").is_some_and(|(n, _)| n == g.as_str())
+                         || t.strip_prefix("store ").and_then(|s| s.rsplit_once(", ptr ")).is_some_and(|(v, addr)| {
+                             !mentions(v, g) && addr.split(',').next().unwrap_or("").trim() == g.as_str()
+                         })
+-                });
+-                let cast_ok = casts.iter().all(|c| {
+-                    !mentions(t, c)
+-                        || t.split_once(" = ").is_some_and(|(n, _)| n == c.as_str())
+-                        || t.contains("@llvm.lifetime.")
+-                });
+-                field_ok && cast_ok
++                })
++            });
++            fields_ok && casts.iter().all(|c| {
++                body_names.of(c).into_iter().all(|t| {
++                    t.split_once(" = ").is_some_and(|(n, _)| n == c.as_str()) || t.contains("@llvm.lifetime.")
++                })
+             })
+         })
+         .cloned()
+@@ -2927,7 +2969,7 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
+         let Some((name, rest)) = line.trim().split_once(" = ") else { continue };
+         if rest.starts_with("bitcast ") && (allocas.iter().any(|root| mentions(rest, root))
+             || field_of.keys().any(|field| mentions(rest, field)))
+-            && f.body.iter().filter(|use_line| mentions(use_line, name))
++            && body_names.of(name).into_iter()
+                 .all(|use_line| def_lhs(use_line) == Some(name)
+                     || is_local_lifetime_call(use_line))
+         {
+@@ -3124,7 +3166,7 @@ fn is_local_lifetime_call(line: &str) -> bool {
+ /// `text` names the value `name` (not just a longer name starting with it)
+ fn mentions(text: &str, name: &str) -> bool {
+     let mut from = 0;
+-    while let Some(p) = text[from..].find(name) {
++    while let Some(p) = super::lex::find_text(&text[from..], name) {
+         let end = from + p + name.len();
+         let next = text[end..].chars().next();
+         if !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+@@ -3135,6 +3177,48 @@ fn mentions(text: &str, name: &str) -> bool {
+     false
+ }
+ 
++/// Characters `mentions` takes as part of a name.
++fn is_mention_char(b: u8) -> bool {
++    b.is_ascii_alphanumeric() || b == b'.' || b == b'_'
++}
++/// The local names `text` mentions, as `%` and what follows it.
++fn mentioned_names(text: &str) -> impl Iterator<Item = &str> {
++    let bytes = text.as_bytes();
++    memchr::memchr_iter(b'%', bytes).map(move |at| {
++        let len = bytes[at + 1..].iter().take_while(|b| is_mention_char(**b)).count();
++        &text[at..at + 1 + len]
++    })
++}
++/// Which lines of a function mention which local name, so that a question about one name does not read the whole body.
++struct NameLines<'a> {
++    lines: Vec<&'a str>,
++    at: HashMap<&'a str, Vec<usize>>,
++}
++impl<'a> NameLines<'a> {
++    fn new(lines: Vec<&'a str>) -> Self {
++        let mut at: HashMap<&'a str, Vec<usize>> = HashMap::default();
++        for (i, line) in lines.iter().enumerate() {
++            for name in mentioned_names(line) {
++                let seen = at.entry(name).or_default();
++                if seen.last() != Some(&i) {
++                    seen.push(i);
++                }
++            }
++        }
++        NameLines { lines, at }
++    }
++    /// Every line for which `mentions(line, name)` holds, in order.
++    fn of(&self, name: &str) -> Vec<&'a str> {
++        // a name made only of `%` and characters `mentions` counts as part of one is mentioned exactly where it is the whole
++        // run after a `%`; any other spelling (a quoted name) is looked for line by line
++        if name.len() > 1 && name.starts_with('%') && name.bytes().skip(1).all(is_mention_char) {
++            self.at.get(name).map(|at| at.iter().map(|i| self.lines[*i]).collect()).unwrap_or_default()
++        } else {
++            self.lines.iter().copied().filter(|line| mentions(line, name)).collect()
++        }
++    }
++}
++
+ pub(crate) fn forward_builder_pointer_fields(san_ll: &str) -> std::borrow::Cow<'_, str> {
+     if !contains_bytes(san_ll.as_bytes(), b"insertvalue") || !contains_bytes(san_ll.as_bytes(), b"extractvalue") {
+         return std::borrow::Cow::Borrowed(san_ll);
+diff --git a/translator/translator/src/native/ir/parse.rs b/translator/translator/src/native/ir/parse.rs
+index 458d898..819214d 100644
+--- a/translator/translator/src/native/ir/parse.rs
++++ b/translator/translator/src/native/ir/parse.rs
+@@ -348,7 +348,7 @@ fn is_ident_char(c: char) -> bool {
+ fn token_positions(line: &str, name: &str) -> Vec<usize> {
+     let mut out = Vec::new();
+     let mut from = 0;
+-    while let Some(offset) = line[from..].find(name) {
++    while let Some(offset) = crate::native::lex::find_text(&line[from..], name) {
+         let at = from + offset;
+         if !line[at + name.len()..]
+             .chars()
+diff --git a/translator/translator/src/native/ir/parse_cache.rs b/translator/translator/src/native/ir/parse_cache.rs
+index dcf4b93..62b23e3 100644
+--- a/translator/translator/src/native/ir/parse_cache.rs
++++ b/translator/translator/src/native/ir/parse_cache.rs
+@@ -56,6 +56,7 @@ impl Drop for ParseScope {
+             if cache.depth == 0 {
+                 cache.entries.clear();
+                 cache.texts.clear();
++                crate::native::cfg::graph::forget_graphs();
+             }
+         });
+     }
+diff --git a/translator/translator/src/native/lex.rs b/translator/translator/src/native/lex.rs
+index 2b6ed1a..d05bc6d 100644
+--- a/translator/translator/src/native/lex.rs
++++ b/translator/translator/src/native/lex.rs
+@@ -108,31 +108,51 @@ pub(super) fn split_top_level_whitespace(s: &str) -> Vec<&str> {
+     out
+ }
+ 
++/// `s` up to its first `;` that is not inside a quoted string. The passes ask this of every line of a module, many times
++/// over, so it looks for the two bytes that matter instead of decoding each character. Both are ASCII, so a byte that
++/// equals one of them is that character and never a part of another.
+ pub(super) fn strip_comment(s: &str) -> &str {
+-    let mut in_string = false;
+-    let mut escaped = false;
+-    for (i, c) in s.char_indices() {
+-        if in_string {
+-            if escaped {
+-                escaped = false;
+-            } else if c == '\\' {
+-                escaped = true;
+-            } else if c == '"' {
+-                in_string = false;
+-            }
+-            continue;
++    let bytes = s.as_bytes();
++    let mut at = 0;
++    while let Some(found) = memchr::memchr2(b'"', b';', &bytes[at..]) {
++        at += found;
++        if bytes[at] == b';' {
++            return &s[..at];
+         }
+-        if c == '"' {
+-            in_string = true;
+-            continue;
+-        }
+-        if c == ';' {
+-            return &s[..i];
++        // a string: skip to its closing quote, over escaped characters
++        at += 1;
++        loop {
++            let Some(found) = memchr::memchr2(b'"', b'\\', &bytes[at..]) else { return s };
++            at += found + 1;
++            if bytes[at - 1] == b'"' {
++                break;
++            }
++            if at >= bytes.len() {
++                return s;
++            }
++            at += 1; // the escaped character, or its first byte: its other bytes match nothing below
+         }
+     }
+     s
+ }
+ 
++/// `text.find(needle)`. The standard search prepares itself for every call, which costs more than the search on one line
++/// of text and a short name.
++pub(super) fn find_text(text: &str, needle: &str) -> Option<usize> {
++    let (hay, want) = (text.as_bytes(), needle.as_bytes());
++    let Some((&first, rest)) = want.split_first() else { return Some(0) };
++    let last = hay.len().checked_sub(want.len())?;
++    let mut at = 0;
++    while at <= last {
++        at += memchr::memchr(first, &hay[at..=last])?;
++        if &hay[at + 1..at + want.len()] == rest {
++            return Some(at);
++        }
++        at += 1;
++    }
++    None
++}
++
+ pub(super) fn matching_paren(s: &str, open: usize) -> Option<usize> {
+     matching_delim(s, open, '(', ')')
+ }
+@@ -289,6 +309,54 @@ mod tests {
+         assert!(split_top_level_whitespace("").is_empty());
+     }
+ 
++    /// The character-by-character version these two replaced, on every short text over the characters they treat apart.
++    #[test]
++    fn fast_text_helpers_answer_as_the_plain_ones() {
++        fn plain(s: &str) -> &str {
++            let (mut in_string, mut escaped) = (false, false);
++            for (i, c) in s.char_indices() {
++                if in_string {
++                    if escaped {
++                        escaped = false;
++                    } else if c == '\\' {
++                        escaped = true;
++                    } else if c == '"' {
++                        in_string = false;
++                    }
++                    continue;
++                }
++                if c == '"' {
++                    in_string = true;
++                    continue;
++                }
++                if c == ';' {
++                    return &s[..i];
++                }
++            }
++            s
++        }
++        let letters = ['a', '"', ';', '\\', 'é', '%'];
++        let mut texts = vec![String::new()];
++        for _ in 0..7 {
++            let longer: Vec<String> = texts
++                .iter()
++                .flat_map(|t| letters.iter().map(move |c| format!("{t}{c}")))
++                .collect();
++            for t in &longer {
++                assert_eq!(strip_comment(t), plain(t), "{t:?}");
++            }
++            texts = longer;
++        }
++        let needles = ["", "a", "%", "%a", "aa", "é", ";é", "a%a", "aaaaaaaaa"];
++        for t in &texts {
++            for n in needles {
++                assert_eq!(find_text(t, n), t.find(n), "{t:?} {n:?}");
++            }
++        }
++        assert_eq!(find_text("", "a"), None);
++        assert_eq!(find_text("", ""), Some(0));
++    }
++
+     #[test]
+     fn strip_comment_ignores_semicolons_in_strings() {
+         assert_eq!(strip_comment("add i32 %a ; a comment").trim(), "add i32 %a");
+diff --git a/translator/translator/src/native/local_field_forward.rs b/translator/translator/src/native/local_field_forward.rs
+index 9a71966..7e24609 100644
+--- a/translator/translator/src/native/local_field_forward.rs
++++ b/translator/translator/src/native/local_field_forward.rs
+@@ -21,7 +21,7 @@ fn is_name_char(c: char) -> bool {
+ fn token_positions(line: &str, name: &str) -> Vec<usize> {
+     let mut out = Vec::new();
+     let mut from = 0;
+-    while let Some(at) = line[from..].find(name) {
++    while let Some(at) = super::lex::find_text(&line[from..], name) {
+         let start = from + at;
+         let end = start + name.len();
+         if line[end..].chars().next().is_none_or(|c| !is_name_char(c)) {
+diff --git a/translator/wrapper/Cargo.lock b/translator/wrapper/Cargo.lock
+index d935b22..bf8e3cd 100644
+--- a/translator/wrapper/Cargo.lock
++++ b/translator/wrapper/Cargo.lock
+@@ -65,6 +65,15 @@ version = "0.2.189"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+ 
++[[package]]
++name = "libmimalloc-sys"
++version = "0.1.49"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
++dependencies = [
++ "cc",
++]
++
+ [[package]]
+ name = "memchr"
+ version = "2.8.3"
+@@ -75,6 +84,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+ name = "metal2vulkan"
+ version = "0.1.0"
+ dependencies = [
++ "memchr",
+  "serde",
+  "serde_json",
+  "spirv",
+@@ -82,11 +92,21 @@ dependencies = [
+  "wait-timeout",
+ ]
+ 
++[[package]]
++name = "mimalloc"
++version = "0.1.52"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
++dependencies = [
++ "libmimalloc-sys",
++]
++
+ [[package]]
+ name = "nvmtl_translate"
+ version = "0.1.0"
+ dependencies = [
+  "metal2vulkan",
++ "mimalloc",
+  "rspirv",
+  "serde_json",
+  "spirv-tools",
+diff --git a/translator/wrapper/Cargo.toml b/translator/wrapper/Cargo.toml
+index b2004dc..a0210e6 100644
+--- a/translator/wrapper/Cargo.toml
++++ b/translator/wrapper/Cargo.toml
+@@ -18,6 +18,7 @@ panic = "unwind"
+ metal2vulkan = { path = "../translator", features = ["serde"] }
+ serde_json = "1"
+ rspirv = "0.13"
++mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+ 
+ [dev-dependencies]
+ spirv-tools = "0.13.3"
+diff --git a/translator/wrapper/src/lib.rs b/translator/wrapper/src/lib.rs
+index 99f2fd4..229362b 100644
+--- a/translator/wrapper/src/lib.rs
++++ b/translator/wrapper/src/lib.rs
+@@ -3,6 +3,10 @@ use std::ffi::CStr;
+ use std::os::raw::c_char;
+ use std::sync::atomic::{AtomicU32, Ordering};
+ 
++// The passes make and drop hundreds of thousands of small strings and vectors per shader, all on one thread.
++#[global_allocator]
++static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
++
+ // Every exported function runs inside guarded!: a panic must not unwind through the C ABI (that aborts the host process,
+ // and the host here is the window server). A panic becomes the function's failure value plus a message in the caller's
+ // error buffer, and the thread-local settings the next call would inherit are cleared. Do not build this crate with
+@@ -282,6 +286,17 @@ fn translate_with_pointer_retry(
+                 })
+                 .map_err(|e2| format!("{e}; retry {how}: {e2}"))
+         }
++        // A buffer whose pointer a helper reads back from a local object (Blender's `this->uniform_buf`, in a fragment main
++        // that Metal left as a call) shows the entry no use of its own, so its layout is guessed from the reads and the
++        // member path lands in the wrong type. Inlined, the declared struct is on the access itself. Blender 4.5 crashed on
++        // this refusal in its selection outline.
++        Err(e) if e.contains("violates its pointer-pointee and value-type contract")
++            || e.contains("violates its access-chain contract") =>
++        {
++            let Some(inlined) = metal2vulkan::inline_and_forward_object_fields(ll) else { return Err(e) };
++            dump_retry_ll(&inlined);
++            translate(&inlined).map_err(|retry| format!("{e}; retry with helpers inlined and object fields forwarded: {retry}"))
++        }
+         Err(e) => Err(e),
+     }
+ }
+@@ -1469,3 +1484,21 @@ mod ffi_guard_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod buffer_through_object_field_tests {
++    use super::*;
++
++    const LL: &str = include_str!("../tests/fixtures/buffer_through_object_field.ll");
++
++    #[test]
++    fn a_buffer_read_through_an_object_field_keeps_its_declared_layout() {
++        let refused = translate_one_as_written(LL, Stage::Fragment).expect_err("as written its layout is guessed");
++        assert!(refused.contains("violates its pointer-pointee and value-type contract"), "{refused}");
++        let spv = translate_one(LL, Stage::Fragment).unwrap_or_else(|e| panic!("the retry must translate: {e}"));
++        let asm = metal2vulkan::disassemble(&spv).expect("disassemble");
++        // size_viewport_inv sits after four colours, four floats and one float2
++        assert!(asm.lines().any(|l| l.starts_with("OpMemberDecorate") && l.trim_end().ends_with("3 Offset 88")), "{asm}");
++        assert!(!asm.contains("OpTypeRuntimeArray"), "the declared struct, not an array of the first read's type:\n{asm}");
++    }
++}
+diff --git a/translator/wrapper/tests/fixtures/buffer_through_object_field.ll b/translator/wrapper/tests/fixtures/buffer_through_object_field.ll
+new file mode 100644
+index 0000000..802e6fa
+--- /dev/null
++++ b/translator/wrapper/tests/fixtures/buffer_through_object_field.ll
+@@ -0,0 +1,64 @@
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64_v28-apple-macosx26.7.0"
++
++%struct.Colors = type { <4 x float>, <4 x float>, <4 x float>, <4 x float> }
++%struct.Sizes = type { float, float, float, float }
++%struct.Uniforms = type { %struct.Colors, %struct.Sizes, <2 x float>, <2 x float> }
++%class.Impl = type { <4 x float>, ptr addrspace(2), <4 x float> }
++
++define <{ <4 x float> }> @fs(<4 x float> %pos, ptr addrspace(2) %uniform_buf) {
++entry:
++  %impl = alloca %class.Impl, align 16
++  %coord = getelementptr inbounds %class.Impl, ptr %impl, i64 0, i32 0
++  store <4 x float> %pos, ptr %coord, align 16
++  %field = getelementptr inbounds %class.Impl, ptr %impl, i64 0, i32 1
++  store ptr addrspace(2) %uniform_buf, ptr %field, align 16
++  call fastcc void @main_body(ptr nonnull %impl)
++  %out = getelementptr inbounds %class.Impl, ptr %impl, i64 0, i32 2
++  %c = load <4 x float>, ptr %out, align 16
++  %r = insertvalue <{ <4 x float> }> undef, <4 x float> %c, 0
++  ret <{ <4 x float> }> %r
++}
++
++define internal fastcc void @main_body(ptr %this) unnamed_addr {
++entry:
++  %coord = getelementptr inbounds %class.Impl, ptr %this, i64 0, i32 0
++  %p = load <4 x float>, ptr %coord, align 16
++  %x = extractelement <4 x float> %p, i64 0
++  %field = getelementptr inbounds %class.Impl, ptr %this, i64 0, i32 1
++  %u = load ptr addrspace(2), ptr %field, align 16
++  %inv = getelementptr inbounds %struct.Uniforms, ptr addrspace(2) %u, i64 0, i32 3
++  %s = load <2 x float>, ptr addrspace(2) %inv, align 8
++  %sx = extractelement <2 x float> %s, i64 0
++  %t = fmul float %x, %sx
++  %c = fcmp ogt float %t, 5.000000e-01
++  br i1 %c, label %a, label %b
++
++a:
++  %ca = getelementptr inbounds %struct.Uniforms, ptr addrspace(2) %u, i64 0, i32 0, i32 3
++  %va = load <4 x float>, ptr addrspace(2) %ca, align 16
++  br label %end
++
++b:
++  %cb = getelementptr inbounds %struct.Uniforms, ptr addrspace(2) %u, i64 0, i32 0, i32 2
++  %vb = load <4 x float>, ptr addrspace(2) %cb, align 16
++  br label %end
++
++end:
++  %v = phi <4 x float> [ %va, %a ], [ %vb, %b ]
++  %out = getelementptr inbounds %class.Impl, ptr %this, i64 0, i32 2
++  store <4 x float> %v, ptr %out, align 16
++  ret void
++}
++
++!air.fragment = !{!0}
++!air.version = !{!7}
++!air.language_version = !{!8}
++!0 = !{ptr @fs, !1, !3}
++!1 = !{!2}
++!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"color"}
++!3 = !{!4, !5}
++!4 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"pos"}
++!5 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 96, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"Uniforms", !"air.arg_name", !"uniform_buf"}
++!7 = !{i32 2, i32 8, i32 0}
++!8 = !{!"Metal", i32 2, i32 0, i32 0}
