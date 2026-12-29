@@ -1,20 +1,26 @@
-name: where is it stuck
+name: stress the installed translator
 on: {push: {branches: [xegfx-ukur]}}
 jobs:
-  test:
+  tekan:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 80
+    strategy: {fail-fast: false, matrix: {which: [terpasang, terpasang-sempit, rilis]}}
     steps:
       - uses: actions/checkout@v4
       - run: |
-          cd ukur/macet
-          clang -O2 -Wall -mmacosx-version-min=14.0 -o macet macet.c && codesign -s - -f macet
-          clang -O1 -g0 -fobjc-arc -framework Foundation -o com.apple.WebKit.GPU putar.m; ./com.apple.WebKit.GPU & sleep 2
-          time sudo bash ./cek-macet.sh; cut -c1-220 ~/Desktop/cek-macet.txt | head -150
-          kill -0 %1 && echo "still alive"
-          open -a Safari https://example.com; sleep 15; P=$(ps -Ao pid,comm | awk '$2 ~ /XPCServices\/com.apple.WebKit.GPU/ { print $1 }'); echo "real one: $P"; for p in $P; do sudo ./macet $p 10 | head -40; ps -p $p; done
-      - uses: actions/upload-artifact@v4
-        with: {name: macet, path: ukur/macet/macet}
-      - run: |
-          cd ukur/macet; git config user.name b; git config user.email b@localhost; git checkout -q --orphan out; git rm -rq --cached ../.. ; git add -f macet; git commit -qm built; git push -qf origin HEAD:xegfx-ukur-out
-    permissions: {contents: write}
+          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/ukur/tekan; clang -O2 -w $W/airtext.c -o airtext; clang -O2 -w $W/tekan.c -o tekan
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.1/XeGfx-0.3.1.zip; unzip -q x.zip; xattr -cr XeGfx-0.3.1; L=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1)
+          git clone -q --depth 1 -b xegfx-031-out https://github.com/$GITHUB_REPOSITORY o; ditto -x -k o/send/XeGfx-T14.zip a; xattr -cr a
+          D=$(find $PWD/a -name libnvmtl_translate.dylib); [ ${{ matrix.which }} != rilis ] || D=$PWD/XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib; ls -l "$D"; otool -l "$D" | grep uuid
+          S=/System/Library; mkdir -p qa ql w; for x in "QuartzCore Frameworks/QuartzCore 1" "ci Frameworks/CoreImage 8" "vt Frameworks/VideoToolbox 1" "rb PrivateFrameworks/RenderBox 1" "vk PrivateFrameworks/VectorKit 6" "sk Frameworks/SceneKit 4" "re PrivateFrameworks/CoreRE 8" "mps Frameworks/MetalPerformanceShaders 60"; do set -- $x
+            find $S/$2.framework -name "*.metallib" 2>/dev/null | while read f; do python3 $W/split.py "$f" qa/$1 $3 2>&1 | tail -1; done; mkdir -p w/$1; find qa/$1 -name "*.air" | xargs -n 8 -P 4 ./airtext "$L" w/$1 >/dev/null 2>&1; for f in w/$1/*.ll; do case $f in *.p5.ll) ;; *) mv "$f" ql/$1-$(basename $f) 2>/dev/null;; esac; done; done
+          find ql -size +900k -delete; ls ql | wc -l
+          if [ ${{ matrix.which }} = terpasang-sempit ]; then python3 -c "
+          import time,os
+          b=[]
+          n=int(os.popen('sysctl -n hw.memsize').read())
+          for i in range(int(n*0.8)>>26): b.append(bytearray(os.urandom(1<<20)*64))
+          while True:
+              for x in b:
+                  x[::4096]=b'x'*len(x[::4096]); time.sleep(0.02)" & fi
+          ls ql/*.ll | sort -R --random-source=/etc/services | head -900 | xargs ./tekan "$D" 45; echo "exit $?"; sysctl vm.swapusage; vm_stat | head -12
