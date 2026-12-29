@@ -9,7 +9,7 @@ PATH=${B:+$B:}/usr/bin:/bin:/usr/sbin:/sbin; K="chunk stretch kpages"
 get() { sysctl -n debug.xegfx_vm_$1 2>/dev/null; }
 now() { echo "$(get chunk) $(get stretch) $(get kpages)"; }
 put() { local k; for k in $K; do sysctl debug.xegfx_vm_$k=$1 >/dev/null 2>&1; shift; done; }
-hot() { ps -axo pid=,%cpu=,time=,comm= | awk '{ n = split($3, t, ":"); m = t[n-1] + (n > 2 ? t[n-2] * 60 : 0) } $2 > 80 && m >= 1 && $4 ~ /(Spotlight|com\.apple\.WebKit\.GPU)$/ { print $1, $4 }'; }
+hot() { ps -axo pid=,%cpu=,time=,comm= | awk -v H=${T_HOT:-80} '{ n = split($3, t, ":"); m = t[n-1] + (n > 2 ? t[n-2] * 60 : 0) } $2 > H && m >= 1 && $4 ~ /(Spotlight|com\.apple\.WebKit\.GPU)$/ { print $1, $4 }'; }
 show() { [ "$(now)" = "0 0 0" ] && echo "Blok memori XeGfx: MATI" || echo "Blok memori XeGfx: NYALA ($(now))"; [ -f "$L" ] && { grep -q WindowServer "$J" 2>/dev/null && echo "Setiap start: dimatikan sekitar semenit setelah desktop muncul" || echo "Setiap start: dimatikan (cara lama, jalankan blok.sh yang baru)"; } || echo "Setiap start: bawaan XeGfx"; }
 [ -n "$(get chunk)" ] && [ -n "$(get stretch)" ] && [ -n "$(get kpages)" ] || { echo "XeGfx 0.3.1 tidak jalan. Tidak ada yang diubah."; exit 1; }
 case ${1:-} in

@@ -9,7 +9,7 @@ cat >>$W/bin/sysctl <<'C'
 if [ "$1" = -n ]; then f=$S/${2#debug.xegfx_vm_}; [ -f $f ] || exit 1; cat $f; else k=${1%%=*}; f=$S/${k#debug.xegfx_vm_}; [ -f $f ] && [ ! -f $S/no ] || exit 1; echo ${1#*=} >$f; fi
 C
 printf '#!/bin/bash\ncat %s/ws 2>/dev/null\n' $W >$W/bin/pgrep
-chmod +x $W/bin/*; export T_BIN=$W/bin T_ROOT=$W/r T_STEP=0.1; D=$W/r/Library/XeGfx-G15/t14; L=$W/r/Library/LaunchDaemons/local.t14.blok.plist
+chmod +x $W/bin/*; export T_HOT=50 T_BIN=$W/bin T_ROOT=$W/r T_STEP=0.1; D=$W/r/Library/XeGfx-G15/t14; L=$W/r/Library/LaunchDaemons/local.t14.blok.plist
 new() { rm -rf $W/s; mkdir $W/s; echo 16 >$W/s/chunk; echo 1 >$W/s/stretch; echo 256 >$W/s/kpages; echo 1 >$W/s/debug.xeaccelfb; echo 500 >$W/s/debug.xeaccel_iop_ok; echo 174 >$W/ws; rm -f $D/blok.log; }
 v() { echo $(cat $W/s/chunk $W/s/stretch $W/s/kpages 2>/dev/null); }; run() { bash ./blok.sh "$@" >$W/o 2>&1; R=$?; }
 ok() { if eval "$2"; then echo "ok   $1"; else echo "SALAH $1"; cat $W/o; bad=1; fi; }
