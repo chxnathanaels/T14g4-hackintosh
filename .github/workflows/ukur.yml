@@ -6,4 +6,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: bash ukur/run.sh
+      - run: sw_vers; bash --version | head -1; sudo bash ukur/tes-hemat.sh
+      - run: |
+          sudo sysctl -n kern.bootsessionuuid
+          sudo powermetrics -n 1 -i 3000 --samplers cpu_power,tasks,interrupts > p.txt; grep -E "^Name|C-state|package power|Vector" p.txt | head -20
+          sudo sysctl kern.maxvnodes=1 ; echo "exit of a refused write: $?"
