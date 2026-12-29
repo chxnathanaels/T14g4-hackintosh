@@ -1,140 +1,21 @@
-name: XeGfx 0.3.1 for the T14 Gen 4
-on: {push: {branches: [xegfx-031]}}
-permissions: {contents: write}
-env:
-  X31: e847eebdba584026c7849f8c69667d1268e6f5f5bca81eaf935cb8d898b39299
-  X30: 479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879
+name: Probe, the reader
+on: {push: {branches: [xegfx-031-probe]}}
+permissions: {contents: read, actions: read}
 jobs:
-  translator:
+  p:
     runs-on: macos-26-intel
-    timeout-minutes: 120
+    timeout-minutes: 30
+    env: {GH_TOKEN: "${{ github.token }}"}
     steps:
       - uses: actions/checkout@v4
-      - name: sources
-        run: |
-          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x; R=https://github.com/rodgod-rr/XeGfx-intel-drivers
-          curl -fsSL -o x.zip $R/releases/download/v0.3.1/XeGfx-0.3.1.zip; echo "$X31  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.1
-          git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg apply --whitespace=nowarn $W/xegfx-0.3.1-t14.patch; for t in airtext same stress; do clang -O2 -w $W/xl/$t.c -o $t; done
-      - name: build, with the settings of the released one
-        run: |
-          set -e; X=$RUNNER_TEMP/xg/translator; cd $RUNNER_TEMP; export RUSTFLAGS="--remap-path-prefix=$X=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/build"; O=XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib
-          cargo build --release --manifest-path $X/wrapper/Cargo.toml --target-dir q 2>&1 | tail -1
-          mkdir out; D=out/libnvmtl_translate.dylib; cp q/release/libnvmtl_translate.dylib $D; strip -S $D; install_name_tool -id "$(otool -D $O | tail -1)" $D; codesign -f -s - $D; ls -la $D $O; otool -L $D | tail -n +2; for f in $D $O; do otool -l $f | grep -A4 -E "VERSION_MIN|BUILD_VERSION" | tr -s ' \n' ' '; echo; done
-          diff <(nm -gU $D | awk '{print $3}' | grep nvmtl | sort) <(nm -gU $O | awk '{print $3}' | grep nvmtl | sort) && echo "same exports"; echo "new imports: $(comm -13 <(nm -u $O | sort -u) <(nm -u $D | sort -u) | tr '\n' ' ')"
-      - uses: actions/upload-artifact@v4
-        with: {name: xlate, path: "${{ runner.temp }}/out"}
-  shaders:
-    needs: translator
-    runs-on: macos-26-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: xlate, path: xlate}
-      - name: sources
-        run: |
-          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x; R=https://github.com/rodgod-rr/XeGfx-intel-drivers
-          curl -fsSL -o x.zip $R/releases/download/v0.3.1/XeGfx-0.3.1.zip; echo "$X31  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.1
-          git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg apply --whitespace=nowarn $W/xegfx-0.3.1-t14.patch; for t in airtext same stress; do clang -O2 -w $W/xl/$t.c -o $t; done
-      - name: macOS's own shaders, as the driver reads them, through both
-        run: |
-          set +e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x/xl; L=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1); S=/System/Library; mkdir -p qa ql ol; D=$GITHUB_WORKSPACE/xlate/libnvmtl_translate.dylib; O=XeGfx-0.3.1/nvmtl-xe/libnvmtl_translate.dylib
-          n() { find $S/$1 -name "*.metallib" 2>/dev/null | while read f; do python3 $W/split.py "$f" qa/$3 $2 2>&1 | tail -1; done; }
-          n Frameworks/QuartzCore.framework 1 qc; n Frameworks/CoreImage.framework 8 ci; n Frameworks/VideoToolbox.framework 1 vt; n PrivateFrameworks/RenderBox.framework 1 rb
-          n PrivateFrameworks/VectorKit.framework 4 vk; n Frameworks/SceneKit.framework 4 sk; n PrivateFrameworks/CoreRE.framework 8 re; n PrivateFrameworks/CoreUI.framework 1 cu; n PrivateFrameworks/HDRProcessing.framework 4 hd
-          n Frameworks/MetalPerformanceShaders.framework 60 mps; n PrivateFrameworks/AvatarKit.framework 8 av; n Frameworks/MetalFX.framework 1 fx; n PrivateFrameworks/SkyLight.framework 1 sl; n Frameworks/SpriteKit.framework 1 sp; n Frameworks/AppKit.framework 1 ak
-          for d in qa/*; do t=$(basename $d); mkdir -p w/$t; find $d -name "*.air" | xargs -n 8 -P 4 ./airtext "$L" w/$t 2>/dev/null | grep -v " 0 unreadable" | head -2; rm -f w/$t/*.p5.ll; for f in w/$t/*.ll; do mv "$f" "ql/$t-$(basename $f)" 2>/dev/null; done; done
-          find ql -size +1500k -delete; ls ql | sed 's/-.*//' | sort | uniq -c | tr '\n' ' '
-          t() { ls $2 | xargs -n 30 -P 3 sh -c './same '$O' '$D' "$@"' x > r-$1.txt 2> e-$1.txt; echo "xargs $?"; grep -hE "DIFFERS|NOW" r-$1.txt | cut -c1-300 | head -6; grep -i signal e-$1.txt; echo "$1 $(grep -h RESULT r-$1.txt | awk '{f+=$3;k+=$5;d+=$7;w+=$9;a+=$11;b+=$14} END {print "runs",NR,"files",f,"ok",k,"differs",d,"now-works",w,"old",a,"s new",b,"s"}')"; }
-          for g in $(ls ql | sed 's/-.*//' | sort -u); do t $g "ql/$g-*.ll"; done; B=$RUNNER_TEMP/xg/translator/wrapper/tests/fixtures/buffer_through_object_field.ll; ./same $O $D $B | cut -c1-200; ./same $O $D $B | grep -q "NOW WORKS translate buffer" || { echo "the Blender shader does not work"; exit 1; }
-          ./stress $D 6 $(ls ql/qc-*.ll ql/rb-*.ll ql/sl-*.ll | head -120)
-          grep -c DIFFERS r-qc.txt r-sl.txt r-rb.txt r-ak.txt; if cat r-*.txt | grep -q DIFFERS || cat e-*.txt | grep -qi signal; then exit 1; fi
-  translator-tests:
-    runs-on: macos-26-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - name: the translator's own tests, the author's source and ours
-        run: |
-          set -e; cd $RUNNER_TEMP; git clone -q --depth 1 -b v0.3.1 https://github.com/rodgod-rr/XeGfx-intel-drivers.git xg; cp -R xg base; git -C xg apply --whitespace=nowarn $GITHUB_WORKSPACE/t14x/xegfx-0.3.1-t14.patch
-          (cd xg/translator/wrapper; cargo test --release 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head)
-          for t in base xg; do (cd $t/translator/translator; cargo test --release --lib 2>&1 | grep -E "^test .*FAILED|^test result|^error" | sort > $RUNNER_TEMP/$t.txt || true); grep "test result" $t.txt; done
-          diff <(grep -v "test result" base.txt) <(grep -v "test result" xg.txt) && echo "no test fails that does not fail in the author's source"
-  app:
-    needs: translator
-    runs-on: macos-26-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
-      - uses: actions/download-artifact@v4
-        with: {name: xlate, path: xlate}
-      - name: sources
-        run: |
-          set -e; cd $RUNNER_TEMP; R=https://github.com/rodgod-rr/XeGfx-intel-drivers; sw_vers; xcrun clang --version | head -1
-          for v in "0.3.0 $X30" "0.3.1 $X31"; do set -- $v; curl -fsSL -o x.zip $R/releases/download/v$1/XeGfx-$1.zip; echo "$2  x.zip" | shasum -a 256 -c; unzip -q x.zip; done; xattr -cr XeGfx-0.3.*
-          git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg log -1 --format='%h %s'; cp -R xg base; git -C xg apply --whitespace=nowarn $GITHUB_WORKSPACE/t14x/xegfx-0.3.1-t14.patch; git -C xg add -A; git -C xg diff --cached --stat | tail -3
-          git clone -q --depth 1 -b 615.78.08 https://github.com/NVIDIA/open-gpu-kernel-modules.git ogkm; git clone -q --depth 1 -b v1.4.335 https://github.com/KhronosGroup/Vulkan-Headers
-      - name: the simulated chip, the locks, the start rule and whole sequences of starts
-        run: |
-          set -e; cd $RUNNER_TEMP/xg; for t in hdmi go arm d13 guarda dc13; do echo "== $t"; clang++ -std=c++17 -O1 -Wno-parentheses -fsanitize=address,undefined g15/teste_$t.cpp -o /tmp/t_$t; /tmp/t_$t > /tmp/$t.txt || { cat /tmp/$t.txt; exit 1; }; tail -2 /tmp/$t.txt; done
-          clang -O1 -fsanitize=address,undefined -Iplugin $GITHUB_WORKSPACE/t14x/xl/fit.c -o /tmp/fit; /tmp/fit; for s in test_xifb_lost test_xifb_hidpi13 test_xifb_tiles test_k5_scaled; do echo "== $s"; bash tools/tests/$s.sh > /tmp/s.txt 2>&1 || { tail -20 /tmp/s.txt; exit 1; }; tail -1 /tmp/s.txt; done
-          bash $GITHUB_WORKSPACE/t14x/test/run.sh $PWD/kexts/XeGfxIntelFB
-      - name: build the drivers and the Metal layer, the release's own source first
-        run: |
-          set -e; cd $RUNNER_TEMP; export SDKROOT=$(xcrun --show-sdk-path) OGKM=$PWD/ogkm
-          for t in base xg; do export OUTROOT=$PWD/out-$t; for k in xegfxintelfb xegfxagdc xegfxaccel; do bash $t/build/build_$k.sh || { for e in $(find out-$t -name '*.err'); do grep -A4 "error" $e | head -60; done; exit 3; }; done; done
-          K=XeGfx-0.3.1/kexts; f() { find out-$1 -path "*$2.kext/Contents/MacOS/$2"; }; clang -O2 -w $GITHUB_WORKSPACE/t14x/xl/plugcheck.c -o chk
-          for k in XeGfxAccel XeGfxAGDC XeGfxIntelFB; do a=$K/$k.kext/Contents/MacOS/$k; ./chk same $a $(f base $k) && echo "$k: this machine builds the released code byte for byte" || echo "$k: built here it is not byte for byte the release"
-            for x in $a $(f base $k) $(f xg $k); do size -m $x | grep "__text" | head -1; done; echo "imports, release against the same source here:"; diff <(nm -u $a | sort) <(nm -u $(f base $k) | sort) && echo same; echo "new imports with our changes:"; diff <(nm -u $(f base $k) | sort) <(nm -u $(f xg $k) | sort) || true; done
-          b() { (cd $1/plugin; xcrun clang -arch x86_64 -bundle -fobjc-arc -O1 -DNVMTL_RELEASE=1 -Wno-protocol -Wno-incomplete-implementation -DNVMTL_LOWER_PASSES="\"$(../build/lower_passes.sh .)\"" -DXEGFX_OWN_DEVICE_CLASS -include xe_names.h -mmacosx-version-min=15.0 -I$RUNNER_TEMP/Vulkan-Headers/include -o $RUNNER_TEMP/plug-$1 NVMTLDevice.m nvmtl_dlss.c dlss/elfhost.c dlss/lnxlibc.c \
-            -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX -liconv 2> $RUNNER_TEMP/err-$1 || { grep -A3 "error:" $RUNNER_TEMP/err-$1 | head -40; exit 5; }); codesign -f -s - plug-$1; }
-          b base; b xg; S=XeGfx-0.3.1/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe; for f in $S plug-base plug-xg; do ls -la $f; size -m $f | grep "__text" | head -1; done
-          ./chk same $S plug-base && echo "Metal layer: this machine builds the released code byte for byte" || { echo "Metal layer: not byte for byte"; python3 $GITHUB_WORKSPACE/t14x/xl/fsize.py $S plug-base | head -20; }
-          echo "changed by our fix:"; python3 $GITHUB_WORKSPACE/t14x/xl/fsize.py plug-base plug-xg | head -20
-      - name: package
-        run: |
-          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x; O=XeGfx-0.3.1; mkdir -p H/pkg/kexts; P=H/pkg
-          for f in NVMTLDriverXe.bundle nvmtl-xe licenses VERSAO guarda.sh instalar.sh xgprobe mtlprobe mtlbench xegfx-mux LICENSE NOTICE; do ditto $O/$f $P/$f; done; ditto $O/kexts/XeGfx.kext $P/kexts/XeGfx.kext
-          for k in XeGfxAccel XeGfxAGDC XeGfxIntelFB; do ditto "$(dirname $(dirname $(dirname $(find out-xg -path "*$k.kext/Contents/MacOS/$k"))))" $P/kexts/$k.kext; done
-          cp plug-xg $P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe; cp $GITHUB_WORKSPACE/xlate/libnvmtl_translate.dylib $P/nvmtl-xe/; xattr -cr H
-          for k in $P/kexts/*.kext $P/nvmtl-xe/libnvmtl_translate.dylib $P/NVMTLDriverXe.bundle; do codesign -f -s - $k; codesign --verify --strict $k; done
-          grep -q XeGfxIntelHDMIFramebuffer $P/kexts/XeGfxIntelFB.kext/Contents/MacOS/XeGfxIntelFB; grep -aq "NVMTL_FLAVOR=release" $P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe
-          # as in the release's own packaging: the Metal layer reads QuartzCore's library, the first one WindowServer asks for, through this translator
-          clang -arch x86_64 -fobjc-arc -framework Foundation xg/g15/leitor-teste.m -o lt; for l in /System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib $(find /System/Library/PrivateFrameworks/SkyLight.framework /System/Library/PrivateFrameworks/RenderBox.framework -name "*.metallib" | head -3); do CFFIXED_USER_HOME=$(mktemp -d) ./lt $P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $P/nvmtl-xe/libnvmtl_translate.dylib $l | tail -1; done
-          cp $W/x.sh $W/back.sh $W/boot.sh $W/report.sh H/; chmod 755 H/*.sh; (cd H; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS; wc -l SHA256SUMS)
-          osacompile -o "XeGfx T14.app" $W/app.applescript; ditto H "XeGfx T14.app/Contents/Resources/xe"; xattr -cr "XeGfx T14.app"; codesign -f -s - "XeGfx T14.app"; codesign --verify --strict "XeGfx T14.app"; ditto -c -k --keepParent "XeGfx T14.app" XeGfx-T14.zip; ls -la XeGfx-T14.zip
-      - name: update, undo and the way back on a copy of his setup
-        run: |
-          set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE; export T_ROOT=$RUNNER_TEMP/r; L=$T_ROOT/Library; E=$L/Extensions; G=$L/GPUBundles; B=$L/XeGfx-G15; KC=$L/KernelCollections/AuxiliaryKernelExtensions.kc; O=XeGfx-0.3.0
-          mkdir -p u "$E" "$G" "$B/logs" "$B/fixes/before.bundle" "$L/KernelCollections" "$L/LaunchDaemons"; ditto -x -k XeGfx-T14.zip u; xattr -w com.apple.quarantine "0081;0;Safari;" "u/XeGfx T14.app"
-          for f in VERSAO guarda.sh instalar.sh xgprobe mtlprobe mtlbench xegfx-mux; do cp $O/$f $B/; done; ditto $O/NVMTLDriverXe.bundle $G/NVMTLDriverXe.bundle; ditto $O/nvmtl-xe $G/nvmtl-xe; echo '!*' > $G/nvmtl-xe-allow.txt; mkdir $G/nvmtl-xe/aircache; echo kept > $G/nvmtl-xe/aircache/x
-          for k in $O/kexts/*.kext; do ditto $k $E/$(basename $k); done; /usr/libexec/PlistBuddy -c 'Set CFBundleVersion 0.15.3' $E/XeGfxIntelFB.kext/Contents/Info.plist; for k in $E/*.kext; do codesign -f -s - $k 2>/dev/null; done; sudo chown -R root:wheel $L
-          KE=; [ ! -f /System/Library/Kernels/kernel ] || KE="--kernel /System/Library/Kernels/kernel"
-          sudo kmutil create -n aux --volume-root / --allow-missing-kdk $KE -B /System/Library/KernelCollections/BootKernelExtensions.kc -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository $E -A $KC -z
-          git -C $W fetch -q origin xegfx-hdmi2-out; git -C $W show FETCH_HEAD:send/XeGfx-HDMI.zip > old.zip; ditto -x -k old.zip o; echo "xegfx-boot-starts=%00" | sudo tee $T_ROOT/nvram >/dev/null; hd() { sudo T_ROOT=$T_ROOT /bin/bash "o/XeGfx HDMI.app/Contents/Resources/hdmi/hdmi.sh" "$@"; }; hd on; [ "$(hd state)" = auto ]
-          s() { sudo T_ROOT=$T_ROOT T_WAIT=${WAIT:-3} /bin/bash "$RUNNER_TEMP/u/XeGfx T14.app/Contents/Resources/xe/x.sh" "$@"; }; die() { echo "FAILED: $*"; exit 1; }; is() { [ "$(s state)" = "$1" ] || die "state $(s state), not $1"; }; no() { if s "$@"; then die "$* went through"; fi; }
-          nv() { sudo sed -n "s/^xegfx-hdmi-$1=//p" $T_ROOT/nvram; }
-          # every file, owner and mode that a start would see; the collection by what is in it, because it is built again
-          h() { (cd $L; sudo find Extensions GPUBundles LaunchDaemons XeGfx-G15 -path XeGfx-G15/t14 -prune -o \( -type f -o -type d \) -print0 | sort -z | sudo xargs -0 stat -f '%N %Su:%Sg %Lp %HT'; sudo find Extensions GPUBundles LaunchDaemons XeGfx-G15 -path XeGfx-G15/t14 -prune -o -type f -print0 | sort -z | sudo xargs -0 shasum -a 256; ); kmutil inspect -a x86_64 -A $KC | grep -i 'XeGfx' | sort -u; }   # (without its UUID)
-          h > h0; wc -l h0; same() { h > h1; diff h0 h1 > hd.txt || { head -20 hd.txt; die "$1"; }; echo "ok: $1"; }
-          is old; no undo; no hdmi-on; echo "xegfx-boot-starts=%01" | sudo tee -a $T_ROOT/nvram >/dev/null; sudo sed -i '' '/%00/d' $T_ROOT/nvram; WAIT=1 no update; same "refused on an unconfirmed start"; sudo sed -i '' 's/=%01/=%00/' $T_ROOT/nvram
-          echo "1981833728 129" | sudo tee $G/nvmtl-xe/xe-live >/dev/null; sudo touch $G/nvmtl-xe/video-direct; h > h0
-          s update; is new; no update; [ "$(cat $B/VERSAO)" = v0.3.1 ]; [ "$(cat $G/nvmtl-xe/xe-live)" = "1981833728 129" ]; [ -e $G/nvmtl-xe/video-direct ]; [ ! -e $G/nvmtl-xe/aircache/x ]; ls -la $G $G/nvmtl-xe $B $B/t14 $B/hdmi $L/LaunchDaemons $E; [ -e $B/t14/trial ]; [ ! -e $B/fixes ]; [ "$(nv auto)" = 1 ]
-          for k in XeGfx XeGfxAccel XeGfxAGDC XeGfxIntelFB; do cmp $E/$k.kext/Contents/MacOS/$k "u/XeGfx T14.app/Contents/Resources/xe/pkg/kexts/$k.kext/Contents/MacOS/$k"; codesign --verify --strict $E/$k.kext; done; codesign --verify --strict $G/NVMTLDriverXe.bundle; kmutil inspect -a x86_64 -A $KC | grep -i xegfx
-          if hd off; then die "the old HDMI app took the new version apart"; fi; if hd on; then die "the old HDMI app went over it"; fi; hd state; is new; echo "ok: the old HDMI app leaves it alone"
-          s hdmi-off; is new-off; [ "$(nv auto)" = 0 ]; s hdmi-on; is new; sudo touch $B/hdmi/failed; is new-failed; s hdmi-on; is new; s undo; is old; same "undo"; [ "$(nv auto)" = 1 ]; [ "$(hd state)" = auto ]; no undo
-          # the first start hangs: the next one puts the old version back, with the real job and the installed copy of back.sh
-          mkdir -p sb; printf '#!/bin/bash\n[ "$1" != -s ] || exit 0\ncase "$1" in *=*) k=${1%%%%=*}; { grep -v "^$k=" %s/nvram; echo "$1"; } > /tmp/nvn; cat /tmp/nvn > %s/nvram;; *) grep "^$1=" %s/nvram | tr = "\\t";; esac\n' $T_ROOT $T_ROOT $T_ROOT > sb/nvram; printf '#!/bin/bash\necho "$0" >> /tmp/off\n' > sb/shutdown; cp sb/shutdown sb/reboot; printf '#!/bin/bash\nexit 1\n' > sb/pgrep; chmod 755 sb/*
-          bt() { sudo T_ROOT=$T_ROOT T_BIN=$PWD/sb T_STEP=0.2 /bin/bash $B/hdmi/boot.sh; }
-          s update; is new; bt & sleep 6; sudo pkill -9 -f hdmi/boot.sh || true; wait || true; [ -e $B/hdmi/pending ]; is new; bt; is old; cat /tmp/off; sudo rm -f $B/hdmi/boot.log.x; same "the start after a stuck one"; sudo cat $B/t14/boot.log | tail -4; [ "$(hd state)" = auto ]
-          # Recovery's way, and an update that fails in the middle
-          s update; sudo /bin/bash $B/t14/back.sh; is old; same "back.sh by hand"
-          A="u/XeGfx T14.app/Contents/Resources/xe"; ditto "$A" bad; echo x >> bad/pkg/kexts/XeGfxAGDC.kext/Contents/MacOS/XeGfxAGDC; if sudo T_ROOT=$T_ROOT /bin/bash bad/x.sh update; then die "a damaged file went in"; fi; same "a damaged download"
-          rm -rf bad; ditto "$A" bad; sed -i '' 's/^  \[ -z "$ok" \] || build "$EXT" "$KC.t14-new" || ok=$/  ok=/' bad/x.sh; (cd bad; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS); grep -n '^  ok=$' bad/x.sh; if sudo T_ROOT=$T_ROOT /bin/bash bad/x.sh update; then die "went through"; fi; is old; same "a failure after everything was moved"
-          # a newer build over this one keeps 0.3.0 as the version to go back to
-          s update; rm -rf bad; ditto "$A" bad; echo "# newer" >> bad/report.sh; (cd bad; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS); n() { sudo T_ROOT=$T_ROOT /bin/bash bad/x.sh "$@"; }; [ "$(n state)" = stale ]; n update; [ "$(n state)" = new ]; is stale; n undo; is old; same "undo after two updates"
-          echo v0.2 | sudo tee $B/VERSAO >/dev/null; no update; is other; s report /tmp/rep.txt; head -c 600 /tmp/rep.txt; echo; echo "T all ok"
-      - name: hand over
-        run: |
-          set -e; cd $GITHUB_WORKSPACE; rm -rf xlate; mkdir send; cp $RUNNER_TEMP/XeGfx-T14.zip send/; git config user.name build; git config user.email build@users.noreply.github.com; git checkout -q --orphan xegfx-031-out; git rm -rq --cached .; git add -f send; git commit -q -m "XeGfx T14 app, built from branch xegfx-031 [skip ci]"; git push -q -f origin HEAD:refs/heads/xegfx-031-out
+      - run: |
+          cd $RUNNER_TEMP; R=https://github.com/rodgod-rr/XeGfx-intel-drivers; W=$GITHUB_WORKSPACE/t14x; for v in 0.3.0 0.3.1; do curl -fsSL -o x.zip $R/releases/download/v$v/XeGfx-$v.zip; unzip -q x.zip; done; xattr -cr XeGfx-0.3.*
+          git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg apply --whitespace=nowarn $W/xegfx-0.3.1-t14.patch; git clone -q --depth 1 -b v1.4.335 https://github.com/KhronosGroup/Vulkan-Headers; gh run download 52435136031 -R $GITHUB_REPOSITORY -n xlate -D xl; ls -la xl
+          b() { (cd $1/plugin; xcrun clang -arch x86_64 -bundle -fobjc-arc -O1 $2 -Wno-protocol -Wno-incomplete-implementation -DNVMTL_LOWER_PASSES="\"$(../build/lower_passes.sh .)\"" -DXEGFX_OWN_DEVICE_CLASS -include xe_names.h -mmacosx-version-min=15.0 -I$RUNNER_TEMP/Vulkan-Headers/include -o $RUNNER_TEMP/plug$3 NVMTLDevice.m nvmtl_dlss.c dlss/elfhost.c dlss/lnxlibc.c -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX -liconv 2>/dev/null); codesign -f -s - plug$3; }
+          b xg -DNVMTL_RELEASE=1 -rel; b xg "" -dev
+          cp -R XeGfx-0.3.1 ours; cp plug-rel ours/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe; cp xl/libnvmtl_translate.dylib ours/nvmtl-xe/; cp -R ours dev; cp plug-dev dev/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe
+          clang -arch x86_64 -fobjc-arc -framework Foundation xg/g15/leitor-teste.m -o lt; clang -arch x86_64 -O0 -g -fsyntax-only -x c /dev/null; Q=/System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib; ls -laL $Q; xxd -l 16 $Q
+          go() { for v in XeGfx-0.3.0 XeGfx-0.3.1 ours dev; do echo "== $1 $v"; CFFIXED_USER_HOME=$(mktemp -d) ./lt $v/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $v/nvmtl-xe/libnvmtl_translate.dylib $Q 2>&1 | tail -4; echo "rc ${PIPESTATUS[0]}"; done; tail -20 /tmp/nvmtl*.log 2>/dev/null; }
+          go bare
+          for v in XeGfx-0.3.1 ours; do sudo rm -rf /Library/GPUBundles/NVMTLDriverXe.bundle /Library/GPUBundles/nvmtl-xe; sudo mkdir -p /Library/GPUBundles; sudo cp -R $v/NVMTLDriverXe.bundle $v/nvmtl-xe /Library/GPUBundles/; echo '!*' | sudo tee /Library/GPUBundles/nvmtl-xe-allow.txt; G=/Library/GPUBundles; echo "== installed $v"; for l in $Q $(find /System/Library/PrivateFrameworks/SkyLight.framework /System/Library/PrivateFrameworks/RenderBox.framework -name "*.metallib" | head -3); do CFFIXED_USER_HOME=$(mktemp -d) ./lt $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $l 2>&1 | tail -3; echo "rc ${PIPESTATUS[0]}"; done; done
+          ls $G; tail -20 /tmp/nvmtl*.log 2>/dev/null; log show --last 3m --style compact --predicate 'process == "lt"' 2>/dev/null | tail -20 | cut -c1-250; true
