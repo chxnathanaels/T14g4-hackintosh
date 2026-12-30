@@ -17,6 +17,8 @@ jobs:
       - uses: actions/cache@v4
         id: mesa
         with: {path: /Users/runner/nx-deps, key: "mesa-26.2.5-x64-v1-${{ hashFiles('native/metal/build-mesa-macos.sh') }}"}
+      - name: the test program compiles
+        run: xcrun clang -arch x86_64 -fobjc-arc -O2 -mmacosx-version-min=26.0 -o /tmp/uji0 tests/xelp/uji.m -framework Foundation -framework Metal -framework IOKit
       - name: tools
         run: |
           sw_vers; xcodebuild -version; python3 --version
