@@ -67,6 +67,7 @@ constexpr uint32_t kOffVSBindTable = 0x1900;  /* VS 绑定表 */
 constexpr uint32_t kOffScratch = 0x1A00;      /* reserved (WM_HZ_OP 需要的 PostSync 目标) */
 constexpr uint32_t kOffSurface1 = 0x1A40;     /* RT1 RENDER_SURFACE_STATE（64B 对齐） */
 constexpr uint32_t kOffCps = 0x1A80;          /* Xe-LP, single slice mode: a zeroed CPS_STATE */
+constexpr uint32_t kOffPush = 0x1B00;         /* Xe-LP: aligned copies of push constants, VS then PS */
 constexpr uint32_t kPoolOffCps = 0x0400;      /* the same in a shared pool's reserved area */
 
 static_assert(kOffTextures + 64 * 32 <= kOffSamplers, "texture surface table overflow");
@@ -847,6 +848,46 @@ NxPsKsp nx_ps_ksp(const nx_ps_meta &ps, int ksp)
     return out;
 }
 
+#if GFX_VERx10 < 125
+static_assert(kOffPush + 2 * NX_MAX_PUSH_REGS * 32 <= NX_CMD_RENDER_SLICE_STRIDE, "push constant copies overflow");
+
+/* Resolve one stage's push ranges to addresses.  The hardware wants 32-byte alignment; a
+ * range Metal bound at another offset is copied into this draw's state slice. */
+int nx_push_body(const nx_push_range *push, const nx_cmd_constant_buffer *buffers, uint8_t *copy,
+                 uint64_t copy_addr, struct GENX(3DSTATE_CONSTANT_BODY) *body, bool *any)
+{
+    unsigned count = 0;
+    while (count < NX_MAX_PUSH_RANGES && push[count].length)
+        count++;
+    *any = count != 0;
+    for (unsigned i = 0; i < count; i++) {
+        const nx_cmd_constant_buffer *src = nullptr;
+        for (unsigned s = 0; s < NX_MAX_RENDER_BUFFERS; s++)
+            if (buffers[s].addr && buffers[s].bti == push[i].bti)
+                src = &buffers[s];
+        if (!src)
+            return nx_render_einval(__LINE__, "push_buffer");
+        uint64_t addr = src->addr + push[i].start * 32u;
+        const uint32_t bytes = push[i].length * 32u;
+        if (addr & 31u) {
+            if (!src->map)
+                return nx_render_einval(__LINE__, "push_align");
+            const uint32_t from = push[i].start * 32u;
+            const uint32_t have = src->size > from ? std::min(bytes, src->size - from) : 0;
+            memcpy(copy, static_cast<const uint8_t *>(src->map) + from, have);
+            addr = copy_addr;
+        }
+        copy += bytes;
+        copy_addr += bytes;
+        /* Unused slots come first (slot 3 is always the last one filled). */
+        const unsigned slot = 4 - count + i;
+        body->ReadLength[slot] = push[i].length;
+        body->Buffer[slot] = addr;
+    }
+    return 0;
+}
+#endif
+
 /* 3DSTATE_SF_CLIP_VIEWPORT（dynamic state）：Metal NDC +Y 向上，而 Intel viewport
  * 变换的 +Y 朝下，所以 flip_y 时 m11 取负。 */
 void nx_fill_sf_clip_viewport(uint8_t *dst, const nx_cmd_draw_3d *d)
@@ -1525,6 +1566,45 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
 
     /* ---- 固定功能与着色器状态 ---- */
     /* 清掉所有阶段的 push 常量（M2 不用常量缓冲）。 */
+#if GFX_VERx10 < 125
+    {
+        /* Wa_1604061319: when one stage's constants are programmed, program them all.
+         * Wa_16011448509: 3DSTATE_CONSTANT_ALL is only safe without addresses. */
+        struct GENX(3DSTATE_CONSTANT_VS) cvs = { GENX(3DSTATE_CONSTANT_VS_header) };
+        struct GENX(3DSTATE_CONSTANT_PS) cps = { GENX(3DSTATE_CONSTANT_PS_header) };
+        const uint32_t half = NX_MAX_PUSH_REGS * 32;
+        bool vs_any = false, ps_any = false;
+        ret = nx_push_body(d->vs_push, d->vs_constants, state + kOffPush,
+                           pool_base + slice_off + kOffPush, &cvs.ConstantBody, &vs_any);
+        if (ret) return ret;
+        ret = nx_push_body(d->ps_push, d->ps_constants, state + kOffPush + half,
+                           pool_base + slice_off + kOffPush + half, &cps.ConstantBody, &ps_any);
+        if (ret) return ret;
+        cvs.MOCS = cps.MOCS = mocs;
+        struct GENX(3DSTATE_CONSTANT_ALL) ca = { GENX(3DSTATE_CONSTANT_ALL_header) };
+        ca.ShaderUpdateEnable = 0x1f & ~(vs_any ? 0x01u : 0u) & ~(ps_any ? 0x10u : 0u);
+        ca.MOCS = mocs;
+        uint32_t block[32] = {}, n = 0;
+        static_assert(GENX(3DSTATE_CONSTANT_ALL_length) + GENX(3DSTATE_CONSTANT_VS_length) +
+                      GENX(3DSTATE_CONSTANT_PS_length) <= 32, "constant block too small");
+        GENX(3DSTATE_CONSTANT_ALL_pack)(nullptr, block, &ca);
+        n += GENX(3DSTATE_CONSTANT_ALL_length);
+        if (vs_any) {
+            GENX(3DSTATE_CONSTANT_VS_pack)(nullptr, block + n, &cvs);
+            n += GENX(3DSTATE_CONSTANT_VS_length);
+        }
+        if (ps_any) {
+            GENX(3DSTATE_CONSTANT_PS_pack)(nullptr, block + n, &cps);
+            n += GENX(3DSTATE_CONSTANT_PS_length);
+        }
+        if (track->const_block_len != n || memcmp(track->const_block, block, n * 4) != 0) {
+            memcpy(track->const_block, block, n * 4);
+            track->const_block_len = n;
+            ret = nx_cmd_emit_array(c, block, n);
+            if (ret) return ret;
+        }
+    }
+#else
     if (!skip_ps || d->rt.mocs != 0) {
         struct GENX(3DSTATE_CONSTANT_ALL) ca = { GENX(3DSTATE_CONSTANT_ALL_header) };
         ca.ShaderUpdateEnable = 0x1f;
@@ -1533,6 +1613,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
                            GENX(3DSTATE_CONSTANT_ALL_pack));
         if (ret) return ret;
     }
+#endif
     /* m4-fix68 真机二分确认（8086:7D51）：批内跳过 3DSTATE_MULTISAMPLE / SAMPLE_MASK
      * 会立刻触发随机闪烁的黑色/彩色矩形块（开即现、关即消），保留每笔发射（仅 4 DW）。 */
     {
@@ -1712,7 +1793,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
                         : sampler_slots <= 8 ? _58Samplers
                         : sampler_slots <= 12 ? _912Samplers : _1316Samplers;
         ps.BindingTableEntryCount = ps_entries;
-        ps.PushConstantEnable = false;
+        ps.PushConstantEnable = d->ps_push[0].length != 0;
         ps.MaximumNumberofThreadsPerPSD = d->pipe.ps.max_threads_per_psd_minus1;
         ps.DualSIMD8DispatchEnable = d->pipe.ps.dispatch_multi != 0;
         ps.OverlappingSubspansEnable = false;
@@ -2153,6 +2234,8 @@ extern "C" int nx_cmd_render_barrier(nx_cmd_buf *c)
 {
     if (!c)
         return -EINVAL;
+    if (kXeLp)
+        nx_cmd_shadow_reset(c); /* buffers may hold new constants at the same address */
     return nx_pipe_control(c, true, true, true, true, true, false, false, true, false, true, true);
 }
 

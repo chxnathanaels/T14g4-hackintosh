@@ -36,6 +36,8 @@ typedef struct nx_cmd_track {
     uint32_t shadow[NX_CMD_SHADOW_SLOTS][NX_CMD_SHADOW_DWORDS];
     uint32_t depth_block[64];
     uint32_t depth_block_len;
+    uint32_t const_block[32];   /* 3DSTATE_CONSTANT_* of all stages go out together or not at all */
+    uint32_t const_block_len;
     /* Dynamic state records of the previous draw and where they live. */
     uint8_t dyn_copy[5][64];
     uint32_t dyn_off[5];
@@ -291,6 +293,7 @@ typedef struct nx_cmd_constant_buffer {
     uint64_t addr;
     uint32_t size;
     uint8_t bti;             /* stage binding table index（>0 for PS，0 起 for VS） */
+    const void *map;         /* CPU view of addr, for push constants at unaligned offsets */
 } nx_cmd_constant_buffer;
 
 /* 采样器坐标模式（与 Metal MTLSamplerAddressMode 同序）。 */
@@ -454,6 +457,8 @@ typedef struct nx_cmd_draw_3d {
     nx_cmd_index_buffer indices;
     nx_cmd_blend blend;
     float blend_color[4];
+    /* Xe-LP: constants loaded into registers (nx_shader_bin.push). */
+    nx_push_range vs_push[NX_MAX_PUSH_RANGES], ps_push[NX_MAX_PUSH_RANGES];
     /* Xe-LP: spill memory per stage; bytes per thread (power of two, 0 = none) and an
      * address below 4 GiB, 1 KiB aligned.  12.5+ rejects shaders that need it. */
     uint32_t vs_scratch_bytes, ps_scratch_bytes;

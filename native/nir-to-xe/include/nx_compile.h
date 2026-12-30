@@ -86,6 +86,17 @@ typedef struct nx_ps_meta {
     uint8_t varying_locations[NX_MAX_VARYING_SOURCES]; /* user varying + 1, indexed by FS input */
 } nx_ps_meta;
 
+/* Constants the hardware loads into registers before a VS or FS thread starts, so the
+ * shader does not fetch them itself (Xe-LP).  In 32-byte units. */
+#define NX_MAX_PUSH_RANGES 4
+#define NX_MAX_PUSH_REGS 20u
+typedef struct nx_push_range {
+    uint8_t bti;     /* the constant buffer it comes from, by binding table index */
+    uint8_t start;
+    uint8_t length;  /* 0 = unused */
+    uint8_t reserved;
+} nx_push_range;
+
 /* 编译产物。nx_compile 负责分配，nx_shader_bin_destroy 释放。 */
 typedef struct nx_shader_bin {
     uint8_t *code;           /* Xe 机器码 */
@@ -116,6 +127,7 @@ typedef struct nx_shader_bin {
     uint8_t uses_buffer_table; /* compute：buffer 槽 >= 4 或使用 num_workgroups 时经 InlineData[0..1] 指向指针表 */
     uint8_t uses_num_workgroups; /* compute：InlineData[2..4] 携带 num_groups[0..2] */
     uint8_t uses_barrier;        /* compute：使用工作组 barrier（NumberOfBarriers） */
+    nx_push_range push[NX_MAX_PUSH_RANGES];
     uint32_t sampler_used_mask; /* bit N = hardware sampler slot N referenced */
     uint8_t inline_sampler_slots[NX_AIR_MAX_INLINE_SAMPLERS]; /* hardware slot, 0xff unused */
 } nx_shader_bin;

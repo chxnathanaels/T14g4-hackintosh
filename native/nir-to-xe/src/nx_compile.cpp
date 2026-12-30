@@ -22,6 +22,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <vector>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
@@ -460,6 +461,94 @@ int nx_lower_render_resources(nir_shader *nir, nx_shader_bin *out, char *err, si
 }
 
 
+/* Pick the constant buffer parts a VS or FS reads at fixed offsets and turn those loads
+ * into push constants, as ANV does for uniform buffers: a run of 32-byte blocks is worth it
+ * when it saves more loads than it costs registers. */
+void nx_push_constant_ranges(nir_shader *nir, nx_shader_bin *out)
+{
+    if (getenv("NX_NO_PUSH_CONSTANTS"))
+        return;
+    uint64_t used[32] = {};
+    uint8_t loads[32][64] = {};
+    auto const_load = [](nir_instr *instr, unsigned *bti, unsigned *offset, unsigned *bytes) {
+        if (instr->type != nir_instr_type_intrinsic)
+            return false;
+        nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
+        if (i->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(i->src[0]) ||
+            !nir_src_is_const(i->src[1]) || i->def.bit_size < 8)
+            return false;
+        *bti = nir_src_as_uint(i->src[0]);
+        *offset = nir_src_as_uint(i->src[1]);
+        *bytes = i->def.num_components * i->def.bit_size / 8;
+        return *bti < 32 && *offset % 4 == 0 && *offset + *bytes <= 64 * 32;
+    };
+    unsigned bti, offset, bytes;
+    nir_foreach_function_impl(impl, nir)
+        nir_foreach_block(block, impl)
+            nir_foreach_instr(instr, block)
+                if (const_load(instr, &bti, &offset, &bytes))
+                    for (unsigned r = offset / 32; r <= (offset + bytes - 1) / 32; r++) {
+                        used[bti] |= 1ull << r;
+                        if (loads[bti][r] < 255)
+                            loads[bti][r]++;
+                    }
+
+    struct Range { unsigned bti, start, length; int gain; };
+    std::vector<Range> ranges;
+    for (unsigned b = 0; b < 32; b++)
+        for (unsigned r = 0; r < 64; r++) {
+            if (!(used[b] >> r & 1))
+                continue;
+            Range x = { b, r, 0, 0 };
+            /* One unused block in the middle is cheaper than another range. */
+            while (r < 64 && ((used[b] >> r & 1) || (r + 1 < 64 && (used[b] >> (r + 1) & 1)))) {
+                x.gain += 2 * loads[b][r];
+                x.length++;
+                r++;
+            }
+            x.gain -= (int)x.length;
+            ranges.push_back(x);
+        }
+    std::stable_sort(ranges.begin(), ranges.end(), [](const Range &a, const Range &b) { return a.gain > b.gain; });
+    unsigned count = 0, regs = 0, base[NX_MAX_PUSH_RANGES] = {};
+    for (Range &x : ranges) {
+        if (count == NX_MAX_PUSH_RANGES || regs == NX_MAX_PUSH_REGS || x.gain <= 0)
+            break;
+        x.length = std::min(x.length, NX_MAX_PUSH_REGS - regs);
+        base[count] = regs * 32;
+        out->push[count++] = { (uint8_t)x.bti, (uint8_t)x.start, (uint8_t)x.length, 0 };
+        regs += x.length;
+    }
+    if (!count)
+        return;
+
+    nir_foreach_function_impl(impl, nir) {
+        bool progress = false;
+        nir_foreach_block(block, impl)
+            nir_foreach_instr_safe(instr, block) {
+                if (!const_load(instr, &bti, &offset, &bytes))
+                    continue;
+                for (unsigned i = 0; i < count; i++) {
+                    const nx_push_range &p = out->push[i];
+                    if (p.bti != bti || offset < p.start * 32u ||
+                        offset + bytes > (p.start + p.length) * 32u)
+                        continue;
+                    nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
+                    nir_builder b = nir_builder_at(nir_before_instr(instr));
+                    struct _nir_load_push_data_intel_indices idx{};
+                    idx.base = (int)(base[i] + offset - p.start * 32u);
+                    idx.range = bytes;
+                    nir_def *v = _nir_build_load_push_data_intel(&b, load->def.num_components,
+                                                                load->def.bit_size, nir_imm_int(&b, 0), idx);
+                    nir_def_replace(&load->def, v);
+                    progress = true;
+                    break;
+                }
+            }
+        nir_progress(progress, impl, nir_metadata_control_flow);
+    }
+}
+
 /* M1：把 AIR 直绑 buffer 产生的 NIR SSBO/UBO 访问改写成 InlineData 里的
  * GPU VA + 全局 load/store。绑定槽 k 对应 InlineData[2k..2k+1]（最多 4 个 buffer），
  * 与 Metal 侧 NXComputeCommandEncoder 填的 inline data 布局一致。
@@ -833,6 +922,13 @@ static int nx_compile_inprocess(nx_air_stage stage, const nx_devinfo *dev, struc
     if (ret)
         return ret;
 
+    if (stage != NX_AIR_STAGE_KERNEL && !inline_data)
+        nx_push_constant_ranges(nir, out);
+    auto set_push_sizes = [&](struct brw_stage_prog_data *p) {
+        for (unsigned i = 0; i < NX_MAX_PUSH_RANGES; i++)
+            p->push_sizes[i] = out->push[i].length * 32u;
+    };
+
     struct brw_stage_prog_data *stage_prog_data = nullptr;
     const unsigned *assembly = nullptr;
     struct brw_cs_prog_data cs_data = {};
@@ -897,6 +993,7 @@ static int nx_compile_inprocess(nx_air_stage stage, const nx_devinfo *dev, struc
         struct brw_vs_prog_key key;
         memset(&key, 0, sizeof(key));
         auto &prog_data = vs_data;
+        set_push_sizes(&prog_data.base.base);
 
         struct brw_compile_vs_params params;
         memset(&params, 0, sizeof(params));
@@ -991,6 +1088,7 @@ static int nx_compile_inprocess(nx_air_stage stage, const nx_devinfo *dev, struc
         /* color_target_count 由 store_output FRAG_RESULT_DATA* 扫描得出（1 或 2）。 */
         key.nr_color_regions = out->ps.color_target_count ? out->ps.color_target_count : 1u;
         auto &prog_data = fs_data;
+        set_push_sizes(&prog_data.base);
 
         struct brw_compile_fs_params params;
         memset(&params, 0, sizeof(params));
@@ -1217,7 +1315,7 @@ bool nx_cache_compute_key(nx_air_stage stage, const nx_devinfo *dev, const nir_s
         return false;
     }
 
-    static const char kTag[] = "NXSC-v6|mesa-26.2.5";
+    static const char kTag[] = "NXSC-v7|mesa-26.2.5";
     const uint32_t meta[6] = {
         (uint32_t)sizeof(nx_shader_bin),
         (uint32_t)stage,

@@ -120,7 +120,8 @@ static bool compute(drv *x, drv *r, int scale)
     drv *both[2] = { x, r };
     const size_t N = 65536;
     double t[2];
-    __block id<MTLBuffer> out[2], in[2], in2[2];
+    id<MTLBuffer> outs[2], ins[2], ins2[2];
+    id<MTLBuffer> __strong *out = outs, __strong *in = ins, __strong *in2 = ins2;
 #define EACH for (int i = 0; i < 2; i++)
 #define RUN(fn, rep, g, l, ...) EACH { t[i] = both[i]->dev ? dispatch(both[i], fn, rep, g, l, ^(id<MTLComputeCommandEncoder> c) { __VA_ARGS__ }) : -1; if (i == 0 && t[0] < 0) return false; }
     /* against the CPU */

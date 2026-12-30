@@ -69,6 +69,7 @@ extern "C" void nx_cmd_shadow_reset(nx_cmd_buf *c)
         return;
     memset(c->track.shadow_key, 0, sizeof(c->track.shadow_key));
     c->track.depth_block_len = 0;
+    c->track.const_block_len = 0;
     c->track.dyn_valid = 0;
 }
 

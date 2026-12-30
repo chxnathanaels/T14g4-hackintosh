@@ -110,6 +110,8 @@ int main(int argc, char **argv)
         d.samplers[0] = { 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0 };
         d.vs_constants[1] = { 0x730000000ull, 80, v.constant_bti[1] };
         d.ps_constants[0] = { 0x730000000ull, 80, p.constant_bti[0] };
+        memcpy(d.vs_push, v.push, sizeof(d.vs_push));
+        memcpy(d.ps_push, p.push, sizeof(d.ps_push));
         d.blend.enabled = 1; d.blend.src_rgb = NX_BLEND_SRC_ALPHA; d.blend.dst_rgb = NX_BLEND_INV_SRC_ALPHA;
         d.blend.src_alpha = NX_BLEND_ONE; d.blend.dst_alpha = NX_BLEND_INV_SRC_ALPHA;
         d.ds.format = NX_CMD_DS_DEPTH32_FLOAT; d.ds.has_depth = 1; d.ds.depth_addr = 0x740000000ull;

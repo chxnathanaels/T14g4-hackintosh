@@ -66,7 +66,8 @@ void nx_bind_render_constants(const nx_shader_bin &shader, const nx_mtl_buffer_b
         const NSUInteger offset = bindings[slot].offset;
         const uint32_t size = (uint32_t)std::min<NSUInteger>(buffer->_length - offset, NX_RENDER_CONSTANT_MAX_SIZE);
         constants[slot] = {nx_bo_gpu_addr(buffer->_bo) + offset, size,
-                           shader.constant_bti[slot]};
+                           shader.constant_bti[slot],
+                           (const uint8_t *)[buffer contents] + offset};
         nx_add_render_bo(bos, count, buffer->_bo);
     }
 }
@@ -2527,6 +2528,8 @@ int nx_render_batch_flush(nx_render_batch *b, NSError **err)
         d.pipe.ps_addr = nx_bo_gpu_addr(job.ps->_fs_bo);
         d.pipe.ps_size = job.ps->_fs_bin.size;
         d.pipe.ps = job.ps->_fs_bin.ps;
+        memcpy(d.vs_push, job.ps->_vs_bin.push, sizeof(d.vs_push));
+        memcpy(d.ps_push, job.ps->_fs_bin.push, sizeof(d.ps_push));
         d.x = job.x; d.y = job.y; d.width = job.w; d.height = job.h;
         d.vertex_count = job.vertex_count;
         d.instance_count = job.instance_count;
