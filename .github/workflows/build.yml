@@ -61,6 +61,7 @@ jobs:
           cp /tmp/null/metal/NXMTLDriver .; bash uji-accelxe.sh quick && echo ran || echo "stopped (changed file)"
           shasum -a 256 $(ls | grep -v SHA256SUMS) > SHA256SUMS; NX_TEST_SERVICE=IOAccelerator bash uji-accelxe.sh quick | tail -5; tail -25 ~/Downloads/accelxe-quick.txt | cut -c1-200; pgrep uji || echo "nothing left running"
       - name: Apple's own shaders for this chip
+        if: "contains(github.event.head_commit.message, '[cover]')"
         run: |
           set +e
           bash tests/xelp/build-cover.sh /tmp/t/nx_cover

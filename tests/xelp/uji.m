@@ -28,7 +28,7 @@ static void say(const char *fmt, ...)
 }
 static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 
-typedef struct { const char *name; id<MTLDevice> dev; id<MTLCommandQueue> q; id<MTLLibrary> lib; } drv;
+typedef struct { const char *name; id<MTLDevice> dev; id<MTLCommandQueue> q; id<MTLLibrary> lib; bool guard; } drv;
 
 static id<MTLDevice> plugin_device(void)
 {
@@ -63,8 +63,11 @@ static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 
 static bool wait_ok(id<MTLCommandBuffer> cb, drv *d, const char *what)
 {
+    const double t = now();
     [cb commit];
     [cb waitUntilCompleted];
+    /* Nothing here needs seconds: that long means the GPU hung and the kernel reset it.  Stop at the first one. */
+    if (d->guard && now() - t > 4000) { say("%s %s: GPU macet %.1f detik, tes dihentikan", d->name, what, (now() - t) / 1000); return false; }
     if (cb.status == MTLCommandBufferStatusCompleted) return true;
     say("%s %s: command buffer failed: %s", d->name, what, cb.error.localizedDescription.UTF8String ?: "no reason given");
     return false;
@@ -320,7 +323,7 @@ int main(int argc, char **argv)
         if (argc < 3) return 2;
         const char *mode = argc > 3 ? argv[3] : "quick";
         g_log = fopen(argv[2], "a");
-        drv ref = { "driver sekarang", MTLCreateSystemDefaultDevice() }, nx = { "AccelXE", nil };
+        drv ref = { "driver sekarang", MTLCreateSystemDefaultDevice() }, nx = { "AccelXE", nil, nil, nil, true };
         NSDate *d = [NSDate date];
         say("AccelXE uji, mode %s, %s", mode, d.description.UTF8String);
         nx.dev = plugin_device();

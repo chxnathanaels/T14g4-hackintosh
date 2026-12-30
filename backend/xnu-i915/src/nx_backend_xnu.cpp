@@ -262,6 +262,16 @@ extern "C" nx_device *nx_device_open(const char *node, char *err, size_t errlen)
         close(fd);
         return NULL;
     }
+    {
+        /* After a GPU hang, refuse further work from this context (submits return EIO)
+         * instead of replaying on a context whose state was lost.  Same as ANV. */
+        drm_i915_gem_context_param cp{};
+        cp.ctx_id = cc.ctx_id;
+        cp.param = I915_CONTEXT_PARAM_RECOVERABLE;
+        cp.value = 0;
+        if (nx_xnu_ioctl(fd, DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM, &cp) != 0)
+            os_log(OS_LOG_DEFAULT, "NativeXe: context stays recoverable: errno %d", errno);
+    }
 
     nx_device *d = new (std::nothrow) nx_device{};
     if (!d) {
