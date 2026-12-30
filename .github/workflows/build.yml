@@ -2,31 +2,33 @@ name: build-latsof
 on:
   push:
     branches: [latsof-tahoe]
-  workflow_dispatch:
 permissions:
   contents: write
 jobs:
   build:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: macos-26
+    runs-on: macos-26-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Build kext and helper
+        with: {fetch-depth: 0}
+      - name: the sleep rules against the driver's
+        run: c++ -std=c++17 -O2 -Wall tests/dark_wake.cpp -o /tmp/dw && /tmp/dw && /tmp/dw | grep "1.0.4" | grep -v "DSP on at 0;" && exit 1 || true
+      - name: build
         run: |
-          sw_vers; xcrun --show-sdk-version; ls "$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers/IOKit/audio" | head
-          cd kext && zsh build.sh
-          cd .. && mkdir -p out/LatSOFAudio-T14-Tahoe
-          cp -R kext/LatSOFAudio.kext kext/install.sh out/LatSOFAudio-T14-Tahoe/
-          cp -R kext/latsof-default-input out/LatSOFAudio-T14-Tahoe/
-          (cd out && ditto -c -k --keepParent LatSOFAudio-T14-Tahoe LatSOFAudio-T14-Tahoe.zip && rm -rf LatSOFAudio-T14-Tahoe)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LatSOFAudio-T14-Tahoe
-          path: out/LatSOFAudio-T14-Tahoe.zip
-      - name: Commit build
+          set -e; sw_vers; git show 46dce4c:out/LatSOFAudio-T14-Tahoe.zip > /tmp/old.zip; mkdir /tmp/old; ditto -x -k /tmp/old.zip /tmp/old
+          (cd kext && zsh build.sh); O=$(find /tmp/old -name LatSOFAudio.kext); N=kext/LatSOFAudio.kext; codesign -f -s - $N; codesign --verify --strict $N
+          for k in $O $N; do /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" $k/Contents/Info.plist; size -m $k/Contents/MacOS/LatSOFAudio | grep "__text"; lipo -archs $k/Contents/MacOS/LatSOFAudio; done
+          echo "imports, 1.0.3 against 1.0.4:"; diff <(nm -u $O/Contents/MacOS/LatSOFAudio | sort) <(nm -u $N/Contents/MacOS/LatSOFAudio | sort) && echo same
+          diff $O/Contents/Info.plist $N/Contents/Info.plist || true
+          mkdir -p /tmp/p/T14-Tidur; cp -R $N tidur/tidur.sh tidur/kembali.sh /tmp/p/T14-Tidur/; xattr -cr /tmp/p; cd /tmp/p/T14-Tidur; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS; cat SHA256SUMS; cd ..; ditto -c -k --norsrc --keepParent T14-Tidur T14-Tidur.zip
+      - name: test the installer on this Mac
         run: |
-          git config user.name github-actions
-          git config user.email github-actions@users.noreply.github.com
-          git add out/LatSOFAudio-T14-Tahoe.zip
-          git commit -m "Build LatSOFAudio-T14-Tahoe [skip ci]" || exit 0
-          git push
+          set -e; mkdir /tmp/x /tmp/u; ditto -x -k /tmp/p/T14-Tidur.zip /tmp/u; cd /tmp/x
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.1/XeGfx-0.3.1.zip; echo "e847eebdba584026c7849f8c69667d1268e6f5f5bca81eaf935cb8d898b39299  x.zip" | shasum -a 256 -c; unzip -q x.zip
+          curl -fsSL -o oc.zip https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip; mkdir oc; ditto -x -k oc.zip oc; chmod +x oc/Utilities/ocvalidate/ocvalidate
+          git -C $GITHUB_WORKSPACE show origin/main:EFI/OC/config.plist > config.plist
+          bash $GITHUB_WORKSPACE/tidur/tes-tidur.sh /tmp/u/T14-Tidur "$(find /tmp/old -name LatSOFAudio.kext)" /tmp/x/XeGfx-0.3.1/kexts /tmp/x/config.plist /tmp/x/oc/Utilities/ocvalidate/ocvalidate
+      - name: hand over
+        run: |
+          git config user.name build; git config user.email build@users.noreply.github.com; mkdir -p out; cp /tmp/p/T14-Tidur.zip out/; git add -f out/T14-Tidur.zip; git commit -q -m "Build T14-Tidur [skip ci]" || exit 0; git push -q
