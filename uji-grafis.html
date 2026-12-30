@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Uji grafis browser</title>
+<style>
+:root{--bg:#f6f5f2;--ink:#1d1f21;--soft:#5d6165;--line:#d9d6cf;--card:#fffefb;--go:#0b5c56;--go-ink:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#17191a;--ink:#ecebe7;--soft:#a3a7a9;--line:#34383a;--card:#1f2223;--go:#5cc2b6;--go-ink:#0d1b1a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:40px 24px 80px}
+h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.01em}
+p{margin:0 0 20px;color:var(--soft);max-width:60ch}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:11px 18px;background:var(--go);color:var(--go-ink);cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+button.second{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
+button:focus-visible{outline:3px solid var(--go);outline-offset:3px}
+#now{min-height:24px;margin:18px 0 10px;color:var(--ink)}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+td{padding:9px 14px;border-top:1px solid var(--line);vertical-align:top}
+tr:first-child td{border-top:0}
+td:first-child{width:46%}
+td:last-child{text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#stage{position:relative;height:300px;margin:0 0 18px;border-radius:10px;overflow:hidden;background:var(--line)}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#glass{position:absolute;width:46%;height:62%;top:19%;left:0;border-radius:20px;background:rgba(255,255,255,.18);-webkit-backdrop-filter:blur(24px) saturate(1.6);backdrop-filter:blur(24px) saturate(1.6);display:none;will-change:transform}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+#out{margin-top:20px}
+</style>
+</head>
+<body>
+<main>
+<h1>Uji grafis browser</h1>
+<p>Mengukur bagian yang dipakai Canva, Figma, dan web lain untuk menggambar. Sekitar 40 detik. Biarkan tab ini di depan sampai selesai.</p>
+<div id="stage"><canvas id="c" width="1920" height="1080"></canvas><div id="glass"></div></div>
+<div class="row"><button id="go">Mulai</button><button id="copy" class="second" disabled>Salin hasil</button></div>
+<div id="now" role="status"></div>
+<table id="tab" hidden><tbody id="tb"></tbody></table>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),rows=[];
+const say=t=>{$("now").textContent=t};
+function row(k,v){rows.push([k,v]);const r=$("tb").insertRow();r.insertCell().textContent=k;r.insertCell().textContent=v;$("tab").hidden=false}
+const frame=()=>new Promise(r=>requestAnimationFrame(r)),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]},ms=x=>x.toFixed(x<10?2:1)+" ms";
+const VS=`#version 300 es
+out vec2 v;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1);v=p*2.;gl_Position=vec4(p*4.-1.,0.,1.);}`;
+const BLUR=`#version 300 es
+precision highp float;uniform sampler2D t;uniform vec2 d;in vec2 v;out vec4 o;
+void main(){vec4 s=vec4(0.);float w=0.;for(int i=-12;i<=12;i++){float g=exp(-float(i*i)/60.);s+=texture(t,v+d*float(i))*g;w+=g;}o=s/w;}`;
+const GRADE=`#version 300 es
+precision highp float;uniform sampler2D t;uniform vec4 k;in vec2 v;out vec4 o;
+void main(){vec4 c=texture(t,v);float l=dot(c.rgb,vec3(.2126,.7152,.0722));vec3 x=mix(vec3(l),c.rgb,k.x);x=(x-.5)*k.y+.5+k.z;x=pow(max(x,0.),vec3(k.w));o=vec4(x*(1.-.4*dot(v-.5,v-.5)),c.a);}`;
+const SHAPE_V=`#version 300 es
+uniform vec4 r;uniform vec4 c;flat out vec4 q;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1);q=c;gl_Position=vec4(r.xy+p*r.zw,0.,1.);}`;
+const SHAPE_F=`#version 300 es
+precision mediump float;flat in vec4 q;out vec4 o;void main(){o=q;}`;
+let gl,vao,seed=(Math.random()*1e6)|0;
+function prog(vs,fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);gl.attachShader(p,h)}
+ gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error("shader: "+gl.getProgramInfoLog(p));return p}
+function tex(w,h,src){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR);
+ for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);
+ if(src)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src);else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);return t}
+function fbo(t){const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return f}
+const px=new Uint8Array(4),wait=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px); /* returns when the GPU is done */
+function photo(w,h){const c=document.createElement("canvas");c.width=w;c.height=h;const x=c.getContext("2d");const g=x.createLinearGradient(0,0,w,h);g.addColorStop(0,"#12355b");g.addColorStop(.5,"#d98e4a");g.addColorStop(1,"#f3e2c0");x.fillStyle=g;x.fillRect(0,0,w,h);
+ let s=7;const r=()=>(s=(s*16807)%2147483647)/2147483647;for(let i=0;i<900;i++){x.fillStyle=`hsla(${r()*360},70%,${30+r()*50}%,.5)`;x.beginPath();x.arc(r()*w,r()*h,10+r()*w/16,0,7);x.fill()}return c}
+let P,srcTex,A,B,fA,fB;
+function effect(w,h,amount,toScreen){gl.viewport(0,0,w,h);gl.useProgram(P.blur);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fA);gl.bindTexture(gl.TEXTURE_2D,srcTex);gl.uniform2f(P.d,amount/w,0);gl.drawArrays(gl.TRIANGLES,0,3);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fB);gl.bindTexture(gl.TEXTURE_2D,A);gl.uniform2f(P.d,0,amount/h);gl.drawArrays(gl.TRIANGLES,0,3);
+ if(toScreen){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,1920,1080)}else gl.bindFramebuffer(gl.FRAMEBUFFER,fA);
+ gl.useProgram(P.grade);gl.bindTexture(gl.TEXTURE_2D,B);gl.uniform4f(P.k,1.2,1.1,.02*amount,.95);gl.drawArrays(gl.TRIANGLES,0,3)}
+async function motion(sec,step){let last=await frame(),n=0,late=0,worst=0;const t0=last;const gaps=[];for(;;){const t=await frame();const g=t-last;last=t;gaps.push(g);step((t-t0)/1000);n++;if(t-t0>sec*1000)break}
+ const base=Math.min(med(gaps),1000/59);for(const g of gaps){if(g>base*1.5)late++;worst=Math.max(worst,g)}return{fps:n/((last-t0)/1000),late:100*late/n,worst}}
+const smooth=m=>`${m.fps.toFixed(1)} fps, telat ${m.late.toFixed(0)}%, terlama ${m.worst.toFixed(0)} ms`;
+async function step(name,fn){say(name+"…");await frame();await sleep(60);try{row(name,await fn())}catch(e){row(name,"gagal: "+String(e.message||e).slice(0,60))}}
+async function run(){
+ $("go").disabled=true;$("copy").disabled=true;rows.length=0;$("tb").textContent="";const T0=performance.now();
+ gl=$("c").getContext("webgl2",{antialias:false,powerPreference:"high-performance"});
+ row("Browser",/Edg\//.test(navigator.userAgent)?"Edge":/Chrome\/(\d+)/.test(navigator.userAgent)?"Chrome "+RegExp.$1:/Version\/([\d.]+).*Safari/.test(navigator.userAgent)?"Safari "+RegExp.$1:"lain");
+ if(!gl){row("WebGL 2","tidak ada: browser menggambar pakai CPU");return done(T0)}
+ const x=gl.getExtension("WEBGL_debug_renderer_info");row("GPU menurut browser",String(gl.getParameter(x?x.UNMASKED_RENDERER_WEBGL:gl.RENDERER)).slice(0,70));
+ row("WebGPU",navigator.gpu?((await navigator.gpu.requestAdapter().catch(()=>null))?"ada":"ada, tanpa GPU"):"tidak ada");
+ vao=gl.createVertexArray();gl.bindVertexArray(vao);
+ const small=location.hash==="#kecil",W=small?750:3000,H=small?500:2000,img=photo(W,H);
+ await step("Shader baru, sampai gambar pertama",()=>{const t=[];fbo(tex(64,64));tex(64,64);gl.viewport(0,0,64,64);for(let i=0;i<12;i++){const s=GRADE.replace("float l=",`float z${seed}_${i}=sin(c.r*${(1+i*.37+seed*1e-6).toFixed(6)});c.rgb+=z${seed}_${i}*.001;float l=`);const a=performance.now();const p=prog(VS,s);gl.useProgram(p);gl.drawArrays(gl.TRIANGLES,0,3);wait();t.push(performance.now()-a);gl.deleteProgram(p)}
+  return `tengah ${ms(med(t))}, terlama ${ms(Math.max(...t))}`});
+ P={blur:prog(VS,BLUR),grade:prog(VS,GRADE)};P.d=gl.getUniformLocation(P.blur,"d");P.k=gl.getUniformLocation(P.grade,"k");
+ A=tex(W,H);B=tex(W,H);fA=fbo(A);fB=fbo(B);
+ await step("Kirim foto 3000×2000 ke GPU",()=>{const t=[];for(let i=0;i<6;i++){const a=performance.now();const n=tex(W,H,img);gl.bindFramebuffer(gl.FRAMEBUFFER,fbo(n));wait();t.push(performance.now()-a);if(srcTex)gl.deleteTexture(srcTex);srcTex=n}return ms(med(t))});
+ await step("Efek pada foto, sekali setelah diam",async()=>{const t=[];effect(W,H,2,false);wait();for(let i=0;i<8;i++){await sleep(450);const a=performance.now();effect(W,H,1+i*.2,false);wait();t.push(performance.now()-a)}return ms(med(t))});
+ await step("Efek pada foto, terus-menerus",()=>{const t=[];for(let i=0;i<30;i++){const a=performance.now();effect(W,H,1+i*.05,false);wait();t.push(performance.now()-a)}return ms(med(t.slice(10)))});
+ await step("Baca balik 1920×1080",()=>{const b=new Uint8Array(1920*1080*4),t=[];for(let i=0;i<8;i++){effect(W,H,1,false);wait();const a=performance.now();gl.readPixels(0,0,1920,1080,gl.RGBA,gl.UNSIGNED_BYTE,b);t.push(performance.now()-a)}return ms(med(t))});
+ await step("4.000 bentuk, MSAA 4×",()=>{const p=prog(SHAPE_V,SHAPE_F),ur=gl.getUniformLocation(p,"r"),uc=gl.getUniformLocation(p,"c");const rb=gl.createRenderbuffer();gl.bindRenderbuffer(gl.RENDERBUFFER,rb);gl.renderbufferStorageMultisample(gl.RENDERBUFFER,4,gl.RGBA8,1920,1080);const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.RENDERBUFFER,rb);
+  const r=fbo(tex(1920,1080)),t=[];gl.useProgram(p);gl.viewport(0,0,1920,1080);for(let k=0;k<6;k++){const a=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.clear(gl.COLOR_BUFFER_BIT);for(let i=0;i<4000;i++){gl.uniform4f(ur,-1+(i%80)/40,-1+((i/80)|0)/25,.02,.03);gl.uniform4f(uc,(i%7)/7,(i%5)/5,(i%3)/3,1);gl.drawArrays(gl.TRIANGLES,0,3)}
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER,f);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,r);gl.blitFramebuffer(0,0,1920,1080,0,0,1920,1080,gl.COLOR_BUFFER_BIT,gl.NEAREST);gl.bindFramebuffer(gl.FRAMEBUFFER,r);wait();t.push(performance.now()-a)}return ms(med(t))});
+ await step("Geser slider efek, 4 detik",async()=>smooth(await motion(4,t=>effect(W,H,1+Math.sin(t*3),true))));
+ await step("Canvas 2D dengan blur",()=>{const c=document.createElement("canvas");c.width=1920;c.height=1080;const q=c.getContext("2d");if(typeof q.filter!=="string")return "tidak didukung";const t=[];for(let i=0;i<8;i++){const a=performance.now();q.filter=`blur(${8+i}px) saturate(1.3)`;q.drawImage(img,0,0,1920,1080);q.getImageData(0,0,1,1);t.push(performance.now()-a)}return ms(med(t))});
+ effect(W,H,.5,true);$("glass").style.display="block";
+ await step("Kaca buram bergerak, 4 detik",async()=>smooth(await motion(4,t=>{$("glass").style.transform=`translateX(${(1+Math.sin(t*2))*58}%)`})));
+ $("glass").style.display="none";const e=gl.getError();if(e)row("Error WebGL","0x"+e.toString(16));if(gl.isContextLost())row("WebGL","konteks hilang di tengah tes");
+ done(T0)}
+function done(t){say(`Selesai dalam ${((performance.now()-t)/1000).toFixed(0)} detik. Tekan Salin hasil, lalu tempel di chat.`);$("go").disabled=false;$("go").textContent="Ulangi";$("copy").disabled=false;window.__rows=rows}
+$("go").onclick=()=>run().catch(e=>{row("Tes berhenti",String(e.message||e).slice(0,120));done(performance.now())});
+$("copy").onclick=async()=>{const s="uji-grafis\n"+rows.map(r=>r.join(": ")).join("\n");try{await navigator.clipboard.writeText(s)}catch{const a=document.createElement("textarea");a.value=s;document.body.append(a);a.select();document.execCommand("copy");a.remove()}say("Tersalin.")};
+</script>
+</body>
+</html>

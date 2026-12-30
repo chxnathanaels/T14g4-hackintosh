@@ -4,9 +4,13 @@ permissions: {contents: read}
 jobs:
   cek:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: |
-          mkdir -p ~/Downloads ~/Library/Caches/nvmtl-tes/ab; echo x > ~/Library/Caches/nvmtl-tes/ab/satu
-          for s in cek-*.sh; do echo "== $s"; time sudo bash $s; done; for f in ~/Downloads/*.txt; do echo "=== $f"; ls -la "$f"; head -120 "$f" | cut -c1-200; done
+          export XG_DIR=$(mktemp -d); for a in cek on cek off cek; do echo "-- $a"; sudo -E bash saklar-app.sh $a; ls "$XG_DIR"; cat "$XG_DIR"/xe-live 2>/dev/null || true; done
+      - run: |
+          python3 -m venv /tmp/v; /tmp/v/bin/pip -q install selenium; (python3 -m http.server 8765 >/dev/null 2>&1 &); sleep 2; sudo safaridriver --enable || true
+          for w in safari chrome; do echo "== $w"; perl -e 'alarm 300; exec @ARGV' /tmp/v/bin/python web.py $w || true; done
+      - uses: actions/upload-artifact@v4
+        with: {name: gambar, path: "*.png", if-no-files-found: ignore}
