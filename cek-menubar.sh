@@ -11,7 +11,7 @@ F=$(mktemp /tmp/cek-menubar.XXXXXX); P=$(pgrep -x ControlCenter | head -1); A=$(
 echo "boot $(T "$B"), Control Center pid $P mulai detik $((A-B)), sekarang $(date '+%H:%M:%S'), macOS $(sw_vers -productVersion)"
 /usr/bin/log show --info --start "$(T $((A-3)))" --end "$(T $((A+75)))" --style compact --predicate "processID == $P" 2>/dev/null | grep -E '^20[0-9]{2}-' > "$F"
 echo "baris log Control Center: $(wc -l < "$F" | tr -d ' ')"
-M=$(sed -n '1s/.*\[[0-9]*:\([0-9a-f]*\)\].*/\1/p' "$F")
+M=$(sed -n 's/^[^ ]* [^ ]* *[A-Za-z]* *ControlCenter\[[0-9]*:\([0-9a-f]*\)\].*/\1/p' "$F" | head -1)
 for t in "$M" semua; do
   echo; echo "== jeda 0,4 detik atau lebih, $( [ "$t" = semua ] && echo 'semua thread' || echo "thread utama ($t)")"
   awk -v t="$t" -v b="$(date -r "$B" +%H:%M:%S)" 'BEGIN{split(b,q,":"); b0=q[1]*3600+q[2]*60+q[3]} t=="semua" || index($0,":" t "]"){split($2,q,":"); s=q[1]*3600+q[2]*60+q[3]-b0; if(s<0)s+=86400; if(p!="" && s-ps>=0.4) printf "%6.1f sampai %6.1f (%.1f detik)\n   sebelum: %s\n   sesudah: %s\n",ps,s,s-ps,substr(p,25,230),substr($0,25,230); ps=s; p=$0}' "$F" | head -90
