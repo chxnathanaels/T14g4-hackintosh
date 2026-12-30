@@ -97,7 +97,7 @@ index 3f8ea24..d215741 100644
              break;
          case DVACT_RESUME:
 diff --git a/itlwm/hal_iwx/ItlIwx.hpp b/itlwm/hal_iwx/ItlIwx.hpp
-index 4cfe363..efd9656 100644
+index 4cfe363..3774368 100644
 --- a/itlwm/hal_iwx/ItlIwx.hpp
 +++ b/itlwm/hal_iwx/ItlIwx.hpp
 @@ -157,6 +157,7 @@ public:
@@ -108,7 +108,7 @@ index 4cfe363..efd9656 100644
      virtual struct ieee80211com *get80211Controller() override;
      
      static bool intrFilter(OSObject *object, IOFilterInterruptEventSource *src);
-@@ -272,6 +273,14 @@ public:
+@@ -272,6 +273,15 @@ public:
      void    iwx_conf_msix_hw(struct iwx_softc *, int);
      int    iwx_start_hw(struct iwx_softc *);
      void    iwx_stop_device(struct iwx_softc *, unsigned origin2J = 0);
@@ -119,25 +119,30 @@ index 4cfe363..efd9656 100644
 +    void    wakeupOn(void *ident);
 +    void * volatile fT14Wait=nullptr;
 +    bool    t14KeepsNic(struct iwx_softc *);
++    uint32_t t14Causes(struct iwx_softc *);
 +    bool    fT14Leaving=false;
      void    iwx_nic_config(struct iwx_softc *);
      int    iwx_nic_rx_init(struct iwx_softc *);
      int    iwx_nic_init(struct iwx_softc *);
 diff --git a/itlwm/hal_iwx/ItlIwxBye.inc b/itlwm/hal_iwx/ItlIwxBye.inc
 new file mode 100644
-index 0000000..42653ec
+index 0000000..410aa26
 --- /dev/null
 +++ b/itlwm/hal_iwx/ItlIwxBye.inc
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,174 @@
 +// ThinkPad T14 Gen 4 (AX211, CNVi 51F1): how the chip is stopped when Wi-Fi goes off or the laptop goes to sleep.
 +// Linux does three things that this driver does not. Without them the chip kept asking the chipset for power in sleep.
 +//   1  the firmware is asked to finish and says so before it is reset (iwl_trans_pcie_fw_reset_handshake)
 +//   2  the network is left first (cfg80211_leave_all in wiphy_suspend): station, binding and MAC context are removed
 +//   4  an ordinary stop does not tell the management engine that the driver is leaving (op_mode_leave = false)
-+// sysctl debug.itlwm_bye: which ones, 7 = all. boot-arg itlwmbye= sets it at start, 0 = as before.
++//   8  after 1 the chip's main processor is halted for good, until its next start (newest Linux, same function)
++// This driver runs the chip with MSI, not MSI-X: causes are in CSR_INT and, once the firmware runs, in the ICT table.
++// sysctl debug.itlwm_bye: which ones, 15 = all. boot-arg itlwmbye= sets it at start, 0 = as before.
 +// sysctl debug.itlwm_bye_log: what the last stops did.
 +#include <sys/sysctl.h>
-+static int t14Bye = 7;
++#define T14_UREG_CHICK 0xd05c00 /* IMR_UREG_CHICK */
++#define T14_HALT_UMAC  0x80000000U /* IMR_UREG_CHICK_HALT_UMAC_PERMANENTLY_MSK */
++static int t14Bye = 15;
 +static char t14ByeLog[512];
 +SYSCTL_DECL(_debug);
 +SYSCTL_INT(_debug, OID_AUTO, itlwm_bye, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &t14Bye, 0, "how Wi-Fi is stopped");
@@ -188,6 +193,24 @@ index 0000000..42653ec
 +    return (t14Bye & 4) && sc->sc_device_family == IWX_DEVICE_FAMILY_AX210;
 +}
 +
++// What the chip has reported and nobody has taken yet. Reads only. Bit 2 (reset done) and bit 25 (firmware error) are at the same
++// places in all three.
++uint32_t ItlIwx::
++t14Causes(struct iwx_softc *sc)
++{
++    if (sc->sc_msix) return IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
++    uint32_t v = IWX_READ(sc, IWX_CSR_INT);
++    if (v != 0xffffffffU && (sc->sc_flags & IWX_FLAG_USE_ICT)) {
++        const volatile uint32_t *ict = (const volatile uint32_t *)sc->ict_dma.vaddr;
++        for (int i = 0; i < IWX_ICT_COUNT; i++) {
++            const uint32_t e = le32toh(ict[(sc->ict_cur + i) % IWX_ICT_COUNT]);
++            if (!e) break;
++            if (e != 0xffffffffU) v |= (0xff & e) | ((0xff00 & e) << 16);
++        }
++    }
++    return v;
++}
++
 +// In the driver's gate, so its interrupt handler cannot run meanwhile: the answer is read from the cause register itself, which
 +// latches also what is masked. At most 200 ms, like Linux; without an answer the stop goes on as it always did.
 +void ItlIwx::
@@ -200,20 +223,29 @@ index 0000000..42653ec
 +    const uint64_t t = t14Ms();
 +    int result = -1;
 +    uint32_t seen = 0;
-+    IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE); // an old one is not an answer
++    if (sc->sc_msix) IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE); // an old one is not an answer
++    else {
++        iwx_intr(this, nullptr, 0);                                 // what is waiting is taken first, the same way as always
++        IWX_WRITE(sc, IWX_CSR_INT, IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE);
++        IWX_WRITE(sc, IWX_CSR_INT_MASK, sc->sc_intmask | IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE);
++    }
 +    if (iwx_nic_lock(sc)) {
 +        iwx_write_umac_prph(sc, IWX_UREG_DOORBELL_TO_ISR6, iWX_UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE);
 +        iwx_nic_unlock(sc);
 +        result = 0;
 +        for (int i = 0; i < 200; i++) {
-+            const uint32_t cause = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
++            const uint32_t cause = t14Causes(sc);
 +            seen |= cause;
 +            if (cause == 0xffffffffU) { result = -2; break; }        // the chip is gone
 +            if (cause & IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE) { result = 1; break; }
-+            if (cause & (IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR | IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2)) { result = -3; break; }
++            if (cause & (IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR | (sc->sc_msix ? IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2 : 0))) { result = -3; break; }
 +            IOSleep(1);
 +        }
-+        if (result == 1) IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE);
++        if (result == 1) IWX_WRITE(sc, sc->sc_msix ? IWX_CSR_MSIX_HW_INT_CAUSES_AD : IWX_CSR_INT, IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE);
++        if (result != -2 && (t14Bye & 8) && iwx_nic_lock(sc)) {
++            iwx_write_prph(sc, T14_UREG_CHICK, iwx_read_prph(sc, T14_UREG_CHICK) | T14_HALT_UMAC);
++            iwx_nic_unlock(sc);
++        }
 +    }
 +    sc->sc_uc.uc_ok = 0;    // it has finished, or will be reset: not to be asked twice
 +    t14ByeSay("firmware", result, t, sc->sc_ic.ic_state);
@@ -231,7 +263,8 @@ index 0000000..42653ec
 +    int err = EWOULDBLOCK;
 +    fT14Wait = ident;
 +    while (t14Ms() - t < 1000) {
-+        iwx_intr_msix(this, nullptr, 0);
++        if (com.sc_msix) iwx_intr_msix(this, nullptr, 0);
++        else iwx_intr(this, nullptr, 0);
 +        if (!fT14Wait) { err = 0; break; }
 +        IOSleep(1);
 +    }

@@ -1,14 +1,15 @@
 #!/bin/bash
 # ThinkPad T14 Gen 4: sleep yang lebih irit, start yang bersih, dan satu tes untuk semuanya.
 #   sudo bash mulus.sh pasang   driver Wi-Fi yang baru dan boot-args yang dirapikan, di EFI. Restart sesudahnya
-#   sudo bash mulus.sh tes      sesudah restart: layar penuh dan sleep. Sekitar 6 menit, tidak memasang apa pun
+#   sudo bash mulus.sh tes      sesudah restart: Wi-Fi dan sleep. Sekitar 6 menit, tidak memasang apa pun
 #   sudo bash mulus.sh balik    kembali seperti sebelum "pasang". Restart sesudahnya
 set -u; export LC_ALL=C COPYFILE_DISABLE=1 PATH=${T_BIN:+$T_BIN:}/usr/bin:/bin:/usr/sbin:/sbin
-A=$(cd "$(dirname "$0")" && pwd); LALU=4fba3bf7a39e8e2a HIS=ab8688febf2ccc78      # AirportItlwm-Tahoe 2.0.0, as released
+A=$(cd "$(dirname "$0")" && pwd); LALU="4fba3bf7a39e8e2a de2d31709f921c3a" HIS=ab8688febf2ccc78      # AirportItlwm-Tahoe 2.0.0, as released
 W=EFI/OC/Kexts/AirportItlwm.kext/Contents/MacOS; C=EFI/OC/config.plist; B=EFI/OC/config-sebelum-mulus.plist; MINE= M=
 NV=7C436110-AB2A-4BBB-A880-FE41995C9F82; PB=/usr/libexec/PlistBuddy
 stop() { echo "BERHENTI: $*"; exit 1; }
 sum() { shasum -a 256 "$1" 2>/dev/null | cut -c1-16; }
+lama() { case " $LALU " in *" $1 "*) return 0;; esac; return 1; }
 get() { sysctl -n "$1" 2>/dev/null; }
 [ "$(id -u)" = 0 ] || stop "jalankan dengan sudo: sudo bash \"$0\" ${1:-pasang}"
 (cd "$A" && shasum -a 256 -c SUMS --quiet >/dev/null 2>&1) || stop "ada file yang rusak. Unduh ulang T14-Mulus.zip."
@@ -40,7 +41,7 @@ ctroff() { local i=0 b; while b=$($PB -c "Print :Kernel:Add:$i:BundlePath" "$1" 
 pasang() {
   local s new old a out= ctr=; efi; [ ! -e "$M/EFI/OC/vault.plist" ] || stop "EFI ini dikunci dengan vault. Tidak ada yang diubah."
   new=$(sum "$A/AirportItlwm") s=$(sum "$M/$W/AirportItlwm")
-  [ "$s" = "$new" ] || [ "$s" = $HIS ] || { [ "$s" = $LALU ] && [ "$(sum "$M/$W/AirportItlwm.old")" = $HIS ]; } || stop "driver Wi-Fi di EFI-mu bukan yang kukenal ($s). Tidak ada yang diubah."
+  [ "$s" = "$new" ] || [ "$s" = $HIS ] || { lama "$s" && [ "$(sum "$M/$W/AirportItlwm.old")" = $HIS ]; } || stop "driver Wi-Fi di EFI-mu bukan yang kukenal ($s). Tidak ada yang diubah."
   # the config, on a copy
   cp "$M/$C" "$T/new.plist" && old=$(args "$T/new.plist") && [ -n "$old" ] || stop "boot-args tidak terbaca. Tidak ada yang diubah."
   ! ctroff "$T/new.plist" || ctr=1
@@ -53,7 +54,7 @@ pasang() {
   if [ "$s" != "$new" ]; then
     [ "$(df -k "$M" | awk 'END { print $4 }')" -gt 20000 ] || stop "EFI-nya penuh. Tidak ada yang diubah."
     cat "$A/AirportItlwm" >"$M/$W/AirportItlwm.tmp" && sync && [ "$(sum "$M/$W/AirportItlwm.tmp")" = "$new" ] || { rm -f "${M:?}/${W:?}/AirportItlwm.tmp"; stop "driver-nya tidak bisa ditulis. Tidak ada yang diubah."; }
-    [ "$s" = $LALU ] || mv -f "$M/$W/AirportItlwm" "$M/$W/AirportItlwm.old"; mv -f "$M/$W/AirportItlwm.tmp" "$M/$W/AirportItlwm" && sync
+    lama "$s" || mv -f "$M/$W/AirportItlwm" "$M/$W/AirportItlwm.old"; mv -f "$M/$W/AirportItlwm.tmp" "$M/$W/AirportItlwm" && sync
     [ "$(sum "$M/$W/AirportItlwm")" = "$new" ] && [ "$(sum "$M/$W/AirportItlwm.old")" = $HIS ] || { mv -f "$M/$W/AirportItlwm.old" "$M/$W/AirportItlwm"; sync; stop "gagal, driver lama sudah kembali."; }
   fi
   if [ "$out" != "$old" ]; then
@@ -85,16 +86,14 @@ tes() {
   X=${T_ROOT:-}/Library; L=$X/GPUBundles/nvmtl-xe/xe-live; LIVE=none; [ ! -f "$L" ] || LIVE=$(cat "$L"); HC0=$(get debug.hc_mode); CAF=
   live() { if [ "$1" = none ]; then rm -f "${L:?}"; else echo "$1" >"$L.new" && chmod 644 "$L.new" && mv -f "$L.new" "$L"; fi; }
   mode() { [ -z "$HC0" ] || sysctl debug.hc_mode="$1" >/dev/null 2>&1; }
-  back() { trap clean EXIT; trap - INT TERM HUP; live "$LIVE"; mode "$HC0"; sysctl debug.itlwm_bye=7 >/dev/null 2>&1; [ -z "$CAF" ] || kill "$CAF" 2>/dev/null; CAF=; chown "$U" "$O" 2>/dev/null; }
+  back() { trap clean EXIT; trap - INT TERM HUP; live "$LIVE"; mode "$HC0"; sysctl debug.itlwm_bye=15 >/dev/null 2>&1; [ -z "$CAF" ] || kill "$CAF" 2>/dev/null; CAF=; chown "$U" "$O" 2>/dev/null; }
   trap 'back; clean' EXIT; trap 'echo; echo "Dihentikan. Semua setelan sudah kembali."; exit 1' INT TERM HUP
   { date; echo "macOS $(sw_vers -productVersion) | xegfx $(cat "$X/XeGfx-G15/t14/build" 2>/dev/null) loose=$(get debug.xegfx_vm_loose) | wifi $(get debug.itlwm_bye) | hc $HC0 | xe-live $LIVE | $(pmset -g batt | tail -1)"; echo "args: $(get kern.bootargs)"; echo "paling sibuk:"; ps -Ao pcpu=,comm= -r 2>/dev/null | head -4; } >"$O"
 
-  echo; echo "BAGIAN 1 dari 2: layar penuh, sekitar 30 detik. Jangan sentuh laptopnya."
-  n1=1981833728 n2=65306625; [ "$LIVE" = none ] || { n1=${LIVE%% *}; n2=${LIVE#* }; }; case "$n1$n2" in *[!0-9]*) stop "saklar XeGfx tidak kukenal: $LIVE";; esac
-  { echo; echo "== layar penuh"; } >>"$O"; live "$((n1 | 4194304)) $n2"; sleep "${T_SET:-3}"; as "$A/gerak" penuh >>"$O" 2>&1
-  log show --last 30s --style compact --predicate "processID == $(pgrep -x WindowServer | head -1) AND eventMessage CONTAINS \"NVMTL: prof\"" 2>/dev/null | sed -n 's/^.*NVMTL: prof/prof/p' >>"$O"; live "$LIVE"; echo "  selesai"
+  echo; echo "BAGIAN 1 dari 2: Wi-Fi dimatikan sebentar lalu dinyalakan lagi."; { echo; echo "== wifi mati dan nyala"; } >>"$O"
+  networksetup -setairportpower "$IF" off >/dev/null 2>&1; sleep "${T_CALM:-6}"; get debug.itlwm_bye_log | tee -a "$O"; networksetup -setairportpower "$IF" on >/dev/null 2>&1
 
-  echo; echo "BAGIAN 2 dari 2: sleep, sekitar 5 menit. Laptop tidur dan bangun sendiri 2 atau 3 kali. Biarkan terbuka, tidak perlu login."
+  echo; echo "BAGIAN 2 dari 2: sleep, sekitar 6 menit. Laptop tidur dan bangun sendiri 3 kali. Biarkan terbuka, tidak perlu login."
   echo "Kalau layar tetap gelap lebih dari 3 menit, tekan satu tombol keyboard."; { echo; echo "== sleep"; } >>"$O"
   waitlink() { local i; for i in $(seq 1 "${T_JOIN:-90}"); do [ "$(link)" != active ] || { sleep "${T_CALM:-15}"; return 0; }; sleep "${T_TICK:-1}"; done; echo "  Wi-Fi tidak tersambung lagi." | tee -a "$O"; }
   US=0
@@ -106,8 +105,8 @@ tes() {
     { echo "cara $1: sleeps=$((n - n0)) dalam=$((US / 1000000)) dtk"; echo "  wifi: $(get debug.itlwm_bye_log)"; echo "$r" | grep -E '"(Last SLP_S0 blockers at halt|Last LPM substates|Last wake source|Wi-Fi PCI power state)"' | cut -c1-600; } >>"$O"
     if [ "${n:-0}" -le "$n0" ]; then echo "     laptopnya tidak jadi tidur"; elif [ "$US" -gt 1000000 ]; then echo "     cara $1: DALAM, $((US / 1000000)) detik"; else echo "     cara $1: belum dalam"; fi
   }
-  tidur 7; if [ "$US" -gt 1000000 ]; then tidur 0; tidur 7; else tidur 3; fi
-  sysctl debug.itlwm_bye=7 >/dev/null; waitlink; echo "  Wi-Fi sesudah tidur: $(link)" | tee -a "$O"; echo "log: $(get debug.itlwm_bye_log)" >>"$O"; pmset -g log | grep -E "Entering Sleep|Wake from|DarkWake" | tail -8 | cut -c1-180 >>"$O"
+  tidur 15; if [ "$US" -gt 1000000 ]; then tidur 0; tidur 15; else tidur 7; tidur 3; fi
+  sysctl debug.itlwm_bye=15 >/dev/null; waitlink; echo "  Wi-Fi sesudah tidur: $(link)" | tee -a "$O"; echo "log: $(get debug.itlwm_bye_log)" >>"$O"; pmset -g log | grep -E "Entering Sleep|Wake from|DarkWake" | tail -8 | cut -c1-180 >>"$O"
   back; echo; echo "SELESAI. Kirim mulus.txt dari Desktop."
 }
 case "${1:-}" in pasang) pasang;; tes) tes;; balik) balik;; *) stop "pilihannya: pasang, tes, atau balik";; esac

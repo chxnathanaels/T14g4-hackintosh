@@ -41,10 +41,9 @@ G
   t networksetup "echo 'Hardware Port: Wi-Fi'; echo 'Device: en0'"; t ifconfig "echo '	status: active'"; t launchctl 'shift 2; exec "$@"'; t dscl "echo NFSHomeDirectory: $D/home"; t powermetrics "echo 'Intel energy model derived package power (CPUs+GT+SA): 5.10W'; echo 'WindowServer 174 300.00 60.00 1 2'"
   t caffeinate 'sleep 1'; t top "echo '$3'"; t xattr true; echo ${5:-n} >$D/tty
   out=$(sudo T_BIN=$B T_ROOT=$D T_SET=0 T_CALM=0 T_STEP=0 T_WAKE=0 T_TICK=0 T_TTY=$D/tty /bin/bash $K/mulus.sh tes 2>&1); rc=$?; L=$D/Library/GPUBundles/nvmtl-xe/xe-live; }
-restored() { [ ! -e "$L" ] && [ "$(cat $D/hc)" = 4 ] && [ "$(cat $D/bye)" = 7 ] && [ -s $D/home/Desktop/mulus.txt ]; }
-laptop "7 1" on x true; echo "$out" | sed 's/^/     /'; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 0 7 " ] && echo "$out" | grep -q SELESAI; ok $? "tes biasa: 7 0 7, semua kembali"
-grep -q "penuh xe=1986028032 65306625" $D/seen; ok $? "pencatat menyala selama layar penuh: $(cat $D/seen)"
-laptop "0" on x true; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 3 " ]; ok $? "cara 7 gagal: lalu 3"
+restored() { [ ! -e "$L" ] && [ "$(cat $D/hc)" = 4 ] && [ "$(cat $D/bye)" = 15 ] && [ -s $D/home/Desktop/mulus.txt ]; }
+laptop "15 7" on x true; echo "$out" | sed 's/^/     /'; restored && [ "$(tr '\n' ' ' <$D/cara)" = "15 0 15 " ] && echo "$out" | grep -q SELESAI; ok $? "tes biasa: 15 0 15, semua kembali"
+laptop "0" on x true; restored && [ "$(tr '\n' ' ' <$D/cara)" = "15 7 3 " ]; ok $? "cara 15 gagal: lalu 7 dan 3"
 fresh; cp "$E/OC/Kexts/AirportItlwm.kext/Contents/MacOS/AirportItlwm" "$M/$W/AirportItlwm.old"; git -C "$E" show ${LALUREF:-origin/none}:AirportItlwm.kext/Contents/MacOS/AirportItlwm >"$M/$W/AirportItlwm" 2>/dev/null
-if [ "$(h "$M/$W/AirportItlwm")" = 4fba3bf7a39e8e2a ]; then o=$(go pasang); echo "$o" | grep -q SELESAI && [ "$(h "$M/$W/AirportItlwm")" = "$(h "$P/AirportItlwm")" ] && [ "$(h "$M/$W/AirportItlwm.old")" = ab8688febf2ccc78 ]; ok $? "di atas versi tadi malam: $o"; o=$(go balik); [ "$(h "$M/$W/AirportItlwm")" = ab8688febf2ccc78 ]; ok $? "lalu balik ke yang asli"; else ok 1 "versi tadi malam tidak ada untuk dites"; fi
+if [ "$(h "$M/$W/AirportItlwm")" = de2d31709f921c3a ]; then o=$(go pasang); echo "$o" | grep -q SELESAI && [ "$(h "$M/$W/AirportItlwm")" = "$(h "$P/AirportItlwm")" ] && [ "$(h "$M/$W/AirportItlwm.old")" = ab8688febf2ccc78 ]; ok $? "di atas versi tadi malam: $o"; o=$(go balik); [ "$(h "$M/$W/AirportItlwm")" = ab8688febf2ccc78 ]; ok $? "lalu balik ke yang asli"; else ok 1 "versi tadi malam tidak ada untuk dites"; fi
 [ $bad = 0 ] && echo "ALL OK" || echo "NOT OK"; exit $bad
