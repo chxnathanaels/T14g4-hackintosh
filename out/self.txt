@@ -1,23 +1,23 @@
-AccelXE uji, mode full, 2026-12-30 06:23:57 +0000
+AccelXE uji, mode full, 2026-12-30 06:32:08 +0000
 AccelXE         : Apple Paravirtual device
 driver sekarang : Apple Paravirtual device
 komputasi:
-  ok     fill              0.579 ms | driver sekarang    0.518 ms (0.89x)
-  ok     groups            0.647 ms | driver sekarang    0.480 ms (0.74x)
-  ok     reduce_local      0.681 ms | driver sekarang    0.673 ms (0.99x)
-  ok     atomics           0.568 ms | driver sekarang    0.554 ms (0.98x)
-  ok     mandel            5.286 ms | driver sekarang    4.322 ms (0.82x)
-  ok     many_buffers      0.572 ms | driver sekarang    0.509 ms (0.89x)
-  ok     matmul            2.915 ms | driver sekarang    3.010 ms (1.03x)
-  ok     spill             0.599 ms | driver sekarang    0.618 ms (1.03x)
+  ok     fill              1.000 ms | driver sekarang    0.981 ms (0.98x)
+  ok     groups            0.869 ms | driver sekarang    0.864 ms (0.99x)
+  ok     reduce_local      0.890 ms | driver sekarang    1.001 ms (1.12x)
+  ok     atomics           0.835 ms | driver sekarang    0.884 ms (1.06x)
+  ok     mandel            4.847 ms | driver sekarang    4.680 ms (0.97x)
+  ok     many_buffers      0.802 ms | driver sekarang    0.833 ms (1.04x)
+  ok     matmul            3.006 ms | driver sekarang    2.945 ms (0.98x)
+  ok     spill             0.914 ms | driver sekarang    0.815 ms (0.89x)
 gambar:
-  ok     green_fs x1       0.911 ms | driver sekarang    1.077 ms (1.18x)
-  ok     quad_fs x1        1.030 ms | driver sekarang    1.076 ms (1.05x)
-  ok     quad_fs x50      18.223 ms | driver sekarang   18.890 ms (1.04x)
-  ok     discard_fs x1     0.832 ms | driver sekarang    0.961 ms (1.16x)
-  ok     depth_fs x4       3.080 ms | driver sekarang    3.033 ms (0.98x)
-  ok     mrt_fs x1         1.603 ms | driver sekarang    1.625 ms (1.01x)
-  ok     blur_fs x4       11.898 ms | driver sekarang   10.405 ms (0.87x)
-  ok     heavy_fs x1      16.708 ms | driver sekarang   15.946 ms (0.95x)
-  ok     quad_fs x2000   509.034 ms | driver sekarang  508.874 ms (1.00x)
+  ok     green_fs x1       1.354 ms | driver sekarang    1.424 ms (1.05x)
+  ok     quad_fs x1        1.369 ms | driver sekarang    1.471 ms (1.07x)
+  ok     quad_fs x50      18.188 ms | driver sekarang   18.238 ms (1.00x)
+  ok     discard_fs x1     1.281 ms | driver sekarang    1.228 ms (0.96x)
+  ok     depth_fs x4       3.432 ms | driver sekarang    3.357 ms (0.98x)
+  ok     mrt_fs x1         1.875 ms | driver sekarang    1.857 ms (0.99x)
+  ok     blur_fs x4       10.102 ms | driver sekarang   10.067 ms (1.00x)
+  ok     heavy_fs x1      16.239 ms | driver sekarang   15.388 ms (0.95x)
+  ok     quad_fs x2000   536.824 ms | driver sekarang  563.661 ms (1.05x)
 HASIL: 17 ok, 0 salah atau gagal
