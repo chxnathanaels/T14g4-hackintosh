@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
+uniform sampler2D t;uniform sampler2D n[2];uniform vec2 px;uniform int r;vec4 g(sampler2D s,vec2 p,vec2 d){vec4 a=vec4(0);float w=0.;for(int i=-r;i<=r;i++){float q=exp(-float(i*i)/float(2*r*r+1));a+=texture(s,p+d*float(i))*q;w+=q;}return a/w;}void main(){vec4 a=g(t,uv,vec2(px.x,0)),b=g(n[0],uv,vec2(0,px.y)),c=g(n[1],uv,px);o=a+b-c;}

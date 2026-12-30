@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 uv;out vec4 o;
+layout(std140) uniform B{vec4 a;vec4 b;float br;float sa;float co;int md;}ub;uniform sampler2D t;vec4 smp(sampler2D s,vec2 p,vec4 d){if(p.x<0.||p.x>1.)return d;return texture(s,p);}vec3 sat(vec3 c,float k,vec3 one){float l=dot(c,vec3(.2126,.7152,.0722));return clamp(mix(vec3(l),c,k),vec3(0.),one);}vec4 eff(vec4 c,vec3 one){c.rgb=sat(c.rgb*ub.br,ub.sa,one);c.rgb=(c.rgb-.5)*ub.co+.5;if(ub.md==1)c.rgb=one-c.rgb;return c;}void main(){vec4 c=smp(t,uv*ub.a.xy+ub.a.zw,vec4(1.));c=eff(c,vec3(1.));o=vec4(c.rgb*c.a,c.a);}

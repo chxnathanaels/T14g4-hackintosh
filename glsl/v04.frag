@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 uv;out vec4 o;
+uniform sampler2D a,b;uniform int n;struct S{vec4 c;float w;};S one(){return S(vec4(1.),1.);}S get(sampler2D s,int i){if(i<0)return one();ivec2 z=textureSize(s,0);S r;r.c=texelFetch(s,ivec2(i%z.x,i/z.x),0);r.w=r.c.a;return r;}void main(){vec4 q=vec4(0.);for(int i=0;i<n;i++){S x=get(a,i-1),y=get(b,i);if(x.w>y.w)q+=x.c;else q+=y.c;if(q.a>=1.)break;}o=q;}

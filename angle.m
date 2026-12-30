@@ -7,8 +7,9 @@ static NSString *cur; static int part; static NSString *outd;
 static id (*o1)(id,SEL,NSString*,MTLCompileOptions*,NSError**); static void (*o2)(id,SEL,NSString*,MTLCompileOptions*,id);
 static void keep(NSString *s,MTLCompileOptions *o){ @synchronized(outd){ if(!cur) return; NSString *n=[NSString stringWithFormat:@"%@/%@-%d.metal",outd,cur,part++]; [s writeToFile:n atomically:YES encoding:4 error:nil];
  printf("%s: lang %lx fast %d macros %s\n",n.lastPathComponent.UTF8String,(long)o.languageVersion,(int)o.fastMathEnabled,[[o.preprocessorMacros description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);} }
-static id h1(id s,SEL c,NSString*a,MTLCompileOptions*o,NSError**e){keep(a,o);return o1(s,c,a,o,e);}
-static void h2(id s,SEL c,NSString*a,MTLCompileOptions*o,id b){keep(a,o);o2(s,c,a,o,b);}
+static void lib(id l){ SEL q=sel_registerName("libraryDataContents"); if(!l||![l respondsToSelector:q]){puts("no contents");return;} NSData*d=((id(*)(id,SEL))[l methodForSelector:q])(l,q); [d writeToFile:[NSString stringWithFormat:@"%@/%@-%d.metallib",outd,cur,part-1] atomically:YES]; }
+static id h1(id s,SEL c,NSString*a,MTLCompileOptions*o,NSError**e){keep(a,o);id l=o1(s,c,a,o,e);lib(l);return l;}
+static void h2(id s,SEL c,NSString*a,MTLCompileOptions*o,id b){keep(a,o);o2(s,c,a,o,^(id l,NSError*e){lib(l);((void(^)(id,NSError*))b)(l,e);});}
 int main(int c,char**v){@autoreleasepool{ setvbuf(stdout,0,_IONBF,0); outd=@(v[2]);
  id<MTLDevice> d=MTLCreateSystemDefaultDevice(); printf("device %s\n",d.name.UTF8String); if(!d) return 2;
  Class k=object_getClass(d); Method m=class_getInstanceMethod(k,@selector(newLibraryWithSource:options:error:)); if(m) o1=(void*)method_setImplementation(m,(IMP)h1);
