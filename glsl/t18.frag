@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
-uniform sampler2D a,b;uniform int mode;vec3 bl(vec3 x,vec3 y,int m){if(m==1)return x*y;if(m==2)return 1.-(1.-x)*(1.-y);if(m==3)return mix(2.*x*y,1.-2.*(1.-x)*(1.-y),step(.5,x));if(m==4)return min(x,y);if(m==5)return max(x,y);if(m==6)return vec3(y.r==0.?0.:1.-min(1.,(1.-x.r)/y.r),y.g==1.?1.:min(1.,x.g/(1.-y.g)),y.b);return y;}void main(){vec4 x=texture(a,uv),y=texture(b,uv);vec3 c=bl(x.rgb,y.rgb,mode);o=vec4(mix(x.rgb,c,y.a),1.);}

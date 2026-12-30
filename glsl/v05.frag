@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp int;in vec2 uv;out vec4 o;
-uniform sampler2D t,g;uniform vec4 st[8];uniform int k;vec4 grad(sampler2D s,float x,int e){x=e==0?clamp(x,0.,1.):e==1?fract(x):1.-abs(1.-2.*fract(x*.5));return texture(s,vec2(x,.5));}vec4 pat(int m,vec2 p){if(m==0)return vec4(1.);if(m==1)return grad(g,p.x,k);if(m==2)return grad(g,length(p),k);if(m==3)return grad(g,atan(p.y,p.x)/6.2832,k);return texture(t,p);}void main(){vec4 c=pat(k,uv);for(int i=0;i<8;i++){if(st[i].w<=0.)break;c=mix(c,pat(int(st[i].z),uv*st[i].xy),st[i].w);}o=c;}

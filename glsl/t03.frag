@@ -1,2 +1,0 @@
-precision highp float;varying vec2 uv;
-uniform sampler2D t[8];uniform float id;vec4 pick(float i,vec2 p){if(i<.5)return texture2D(t[0],p);else if(i<1.5)return texture2D(t[1],p);else if(i<2.5)return texture2D(t[2],p);return vec4(1);}void main(){gl_FragColor=pick(id,uv);}

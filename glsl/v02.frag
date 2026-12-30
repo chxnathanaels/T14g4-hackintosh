@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp int;in vec2 uv;out vec4 o;
-uniform sampler2D t,bl,ms;layout(std140) uniform B{vec4 w[16];int n;float k;}ub;vec4 blur(sampler2D s,vec2 p,vec2 d,vec4 z){vec4 a=z;for(int i=0;i<ub.n;i++){a+=texture(s,p+d*ub.w[i].x)*ub.w[i].y;a+=texture(s,p-d*ub.w[i].x)*ub.w[i].y;}return a;}vec3 ov(vec3 a,vec3 b,vec3 one){return mix(2.*a*b,one-2.*(one-a)*(one-b),greaterThan(a,vec3(.5)));}void main(){vec4 c=texture(t,uv),b=blur(bl,uv,vec2(ub.k,0),vec4(0.)),m=blur(ms,uv,vec2(0,ub.k),vec4(1.));o=vec4(ov(c.rgb,b.rgb,vec3(1.)),c.a)*m;}

@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
-uniform sampler2D t;uniform highp isampler2D s;uniform sampler2DArray ar;uniform samplerCube cu;void main(){int l=texelFetch(s,ivec2(uv*4.),0).r;o=texture(ar,vec3(uv,float(l)))+texelFetch(ar,ivec3(ivec2(uv*4.),l),0)+texture(cu,vec3(uv,1.))+textureGrad(t,uv,dFdx(uv),dFdy(uv))+textureProj(t,vec3(uv,2.))+textureOffset(t,uv,ivec2(1,-1))+textureLodOffset(t,uv,1.,ivec2(1));}

@@ -1,0 +1,2 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 v;out vec4 o;uniform sampler2D t[4];uniform float k;vec4 f(sampler2D s,ivec2 p){return texelFetch(s,clamp(p,ivec2(0),textureSize(s,0)-1),0);}void main(){vec4 a=vec4(0.);for(int i=0;i<3;i++){a+=f(t[0],ivec2(v*vec2(textureSize(t[0],0)))+i);a+=f(t[1],ivec2(v*vec2(textureSize(t[1],0)))-i);}o=vec4(a.rgb/6.*k,1.);}

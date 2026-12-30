@@ -1,2 +1,0 @@
-precision highp float;varying vec2 uv;
-struct T{sampler2D s;vec2 z;float g;};uniform T a;uniform T b[2];vec4 rd(T x,vec2 p){return texture2D(x.s,p*x.z)*x.g;}void main(){vec4 c=rd(a,uv);for(int i=0;i<2;i++)c+=rd(b[i],uv);gl_FragColor=c;}
