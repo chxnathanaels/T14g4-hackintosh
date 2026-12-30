@@ -42,7 +42,7 @@ G
   t caffeinate 'sleep 1'; t top "echo '$3'"; t xattr true; echo ${5:-n} >$D/tty
   out=$(sudo T_BIN=$B T_ROOT=$D T_SET=0 T_CALM=0 T_STEP=0 T_WAKE=0 T_TICK=0 T_TTY=$D/tty /bin/bash $K/mulus.sh tes 2>&1); rc=$?; L=$D/Library/GPUBundles/nvmtl-xe/xe-live; }
 restored() { [ ! -e "$L" ] && [ "$(cat $D/hc)" = 4 ] && [ "$(cat $D/bye)" = 7 ] && [ -s $D/home/Desktop/mulus.txt ]; }
-laptop "7 1" on "3.0 Terminal" "touch $D/x" ; echo "$out" | sed 's/^/     /'; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 0 7 1 " ] && echo "$out" | grep -q SELESAI; ok $? "tes biasa: cara 7 0 7 1, semua setelan kembali"
+laptop "7 1" on "3.0 Terminal" true; echo "$out" | sed 's/^/     /'; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 0 7 1 " ] && echo "$out" | grep -q SELESAI; ok $? "tes biasa: cara 7 0 7 1, semua setelan kembali"
 [ "$(cut -d' ' -f2- $D/seen | tr '\n' ';')" = "xe=1981833728 65306625 hc=4;xe=1981833728 333742081 hc=4;xe=1981833728 65306625 hc=2;xe=1981833728 65306625 hc=4;" ]; ok $? "saklar animasi: $(cat $D/seen | tr '\n' ';')"
 grep -q "sekarang.*jeda >25 ms: 3 kali, >50 ms: 1 kali, terpanjang 66" $D/home/Desktop/mulus.txt; ok $? "ringkasan animasi"
 laptop "1" on "3.0 Terminal" true; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 3 1 0 " ]; ok $? "cara 7 gagal: dicoba 3 1 0"

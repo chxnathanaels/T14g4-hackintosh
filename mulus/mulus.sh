@@ -33,7 +33,7 @@ efi() {        # M: where the EFI that started this Mac is mounted
   MINE=$fmine; [ "$n" = 1 ] || stop "$([ "$n" = 0 ] && echo "EFI-nya tidak ditemukan" || echo "ada lebih dari satu EFI, cabut USB dulu"). Tidak ada yang diubah."; M=$found
 }
 put() { cat "$1" >"$2.tmp" && sync && [ "$(sum "$1")" = "$(sum "$2.tmp")" ] || { rm -f "${2:?}.tmp"; return 1; }; mv -f "$2.tmp" "$2" && sync && [ "$(sum "$1")" = "$(sum "$2")" ]; }
-check() { "$A/ocvalidate" "$1" 2>&1 | grep -E "Check|Missing|Found|issue|->|not|Error" | sed -E 's/ in [0-9]+ ms.*//' ; }
+check() { "$A/ocvalidate" "$1" 2>&1 | sed -E 's/^Completed validating .* in [0-9]+ ms\./Selesai:/' | grep -v '^$'; }
 args() { $PB -c "Print :NVRAM:Add:$NV:boot-args" "$1" 2>/dev/null; }
 ctroff() { local i=0 b; while b=$($PB -c "Print :Kernel:Add:$i:BundlePath" "$1" 2>/dev/null); do [ "$b" != CpuTopologyRebuild.kext ] || [ "$($PB -c "Print :Kernel:Add:$i:Enabled" "$1")" = false ] || return 1; i=$((i + 1)); done; [ $i -gt 0 ]; }
 
