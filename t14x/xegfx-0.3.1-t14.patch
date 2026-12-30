@@ -3205,7 +3205,7 @@ index 0000000..caf453d
 +int xifbHdmiState() { return XeGfxIntelHDMIFramebuffer::state(); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }
 diff --git a/plugin/NVMTLObjects.m b/plugin/NVMTLObjects.m
-index 5fc2d53..c85cad1 100644
+index 5fc2d53..96eb4a5 100644
 --- a/plugin/NVMTLObjects.m
 +++ b/plugin/NVMTLObjects.m
 @@ -135,6 +135,7 @@ extern uint64_t (*nvmtl_res2_evict_hook)(uint64_t want);
@@ -3216,7 +3216,58 @@ index 5fc2d53..c85cad1 100644
  #include "nvmtl_late_frames.h"
  #include <IOKit/IOKitLib.h>
  #include "nvmtl_fps_limit.h"
-@@ -7810,6 +7811,15 @@ static NVMTLTexture *nvmtl_rb_temp(NVMTLCommandBuffer *cb, id<MTLDevice> dev, NS
+@@ -2264,12 +2265,42 @@ int nvmtl_y422_blit_refused(id tex, const char *what) {
+     for (NSUInteger y = 0; y < r.size.height; y++)
+         memcpy((uint8_t *)bytes + y * row, (const uint8_t *)_y422Raw.bytes + (size_t)(r.origin.y + y) * rb + (size_t)r.origin.x * 2u, span);
+ }
++// <wtl> rows of a texture that only this process' GPU work writes, asked for one after the other (xg_readahead.h). Not for a surface, a buffer or a
++// heap: others write those without a submission. On by default; 1073741824 in the second number of xe-live turns it off, NVMTL_ROW_AHEAD=0|1 for one process.
++#include "xg_readahead.h"
++void nvmtl_vk_gpu_touch(void); uint64_t nvmtl_vk_gpu_epoch(void), nvmtl_vk_gpu_own(void);
++typedef struct { nvk_queue *q; nvk_image *im; const xg_ra_key *k; } xg_rows_ctx;
++static int xg_rows_read(void *c, void *dst, size_t rb, uint32_t y, uint32_t n) {
++    const xg_rows_ctx *r = c; return nvmtl_vk_image_read_region_level_layer(r->q, r->im, dst, rb, r->k->x, y, r->k->w, n, r->k->level, r->k->layer); }
++static uint64_t xg_rows_epoch(void *c) { return nvmtl_vk_gpu_epoch(); }
++static uint64_t xg_rows_own(void *c) { return nvmtl_vk_gpu_own(); }
++static BOOL xg_rows_on(void) {
++    static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_ROW_AHEAD"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
++    return env >= 0 ? env : (nvmtl_xe_live2_raw() & 1073741824u) == 0;
++}
++- (BOOL)nvmtlRows:(void *)bytes row:(size_t)row region:(MTLRegion)g level:(uint32_t)level layer:(uint32_t)layer {
++    if (g.size.height > XG_RA_ROWS || !g.size.height || !xg_rows_on()) return NO;
++    nvk_image *im = [self nvi];
++    if (!im || !im->img || im->mtl_type == 7 || im->bw > 1 || im->bh > 1 || im->samples > 1) return NO;
++    for (NVMTLTexture *t = self; t; t = t->_parent ? t->_parent : t->_viewParent)
++        if (t->_surf || t->_backBuf || t->_tbView || t->_heap || t->_subHeap || t->_sparseHeap || t->_shareable || t->_y422) return NO;
++    static xg_ra ra = XG_RA_INIT;
++    const uint32_t lw = im->w >> level ? im->w >> level : 1, lh = im->h >> level ? im->h >> level : 1;
++    if (layer >= (im->layers ? im->layers : 1) || g.origin.x > lw || g.size.width > lw - g.origin.x) return NO;   // the usual path says why
++    const xg_ra_key k = { im->img, level, layer, (uint32_t)g.origin.x, (uint32_t)g.size.width, (uint32_t)g.size.height };
++    xg_rows_ctx c = { _q, im, &k }; const xg_ra_ops o = { &c, xg_rows_read, xg_rows_epoch, xg_rows_own };
++    const int got = xg_ra_rows(&ra, &k, (uint32_t)g.origin.y, lh, im->bpp ? im->bpp : 4, bytes, row, &o);
++    if (got) { const unsigned long long n = atomic_load(&ra.hits); if (n && n % 65536 == 0) nvlog_raw("rows read ahead: %llu from memory, %llu reads", n, atomic_load(&ra.fills)); }
++    return got != 0;
++}
++// </wtl>
+ - (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)row fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level {
+     if (!nvmtl_region_fits(region, level, 0)) { nvlog("getBytes: the region does not fit the copy path — REFUSED"); return; }
+     if (_y422) { if ([self nvmtlY422Region:region level:level slice:0 what:"getBytes"]) [self nvmtlY422Get:region into:bytes bytesPerRow:row]; return; }
+     if (level >= [self mipmapLevelCount]) { nvlog("getBytes: mip level %lu — this texture has %lu", (unsigned long)level, (unsigned long)[self mipmapLevelCount]); return; }
+     [self nvmtlSurfaceIn];
+     nvmtl_census("getBytes", (uint32_t)region.size.width, (uint32_t)region.size.height, _surf != NULL);
++    if ([self nvmtlRows:bytes row:row region:region level:(uint32_t)level + _baseLevel layer:_baseSlice]) return;   // <wtl/>
+     if (nvmtl_vk_image_read_region_level_layer(_q, [self nvi], (uint8_t *)bytes, row, (uint32_t)region.origin.x, (uint32_t)region.origin.y,
+                                                (uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)level + _baseLevel, _baseSlice))
+         nvlog("texture getBytes: readback FAILED");
+@@ -2285,6 +2316,7 @@ int nvmtl_y422_blit_refused(id tex, const char *what) {
+     if (level >= [self mipmapLevelCount]) { nvlog("getBytes: mip level %lu — this texture has %lu", (unsigned long)level, (unsigned long)[self mipmapLevelCount]); return; }
+     [self nvmtlSurfaceIn];
+     nvk_image *im = [self nvi]; BOOL vol = im->mtl_type == 7; NSUInteger nz = vol ? (region.size.depth ? region.size.depth : 1) : 1;
++    if (!vol && [self nvmtlRows:bytes row:row region:region level:(uint32_t)level + _baseLevel layer:(uint32_t)slice + _baseSlice]) return;   // <wtl/>
+     NSUInteger per = img ? img : row * region.size.height; int rc = 0;
+     for (NSUInteger zi = 0; zi < nz && !rc; zi++)
+         rc = nvmtl_vk_image_read_region_level_layer(_q, im, (uint8_t *)bytes + zi * per, row, (uint32_t)region.origin.x, (uint32_t)region.origin.y,
+@@ -7810,6 +7842,15 @@ static NVMTLTexture *nvmtl_rb_temp(NVMTLCommandBuffer *cb, id<MTLDevice> dev, NS
      return t;
  }
  static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbSwap; }
@@ -3232,7 +3283,7 @@ index 5fc2d53..c85cad1 100644
  @implementation NVMTLBlitCommandEncoder
  - (unsigned long long)globalTraceObjectID { return nvmtl_global_trace_id(self); }
  - (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)dst
-@@ -7839,6 +7849,7 @@ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbS
+@@ -7839,6 +7880,7 @@ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbS
      NVMTLTexture *s = (NVMTLTexture *)src, *d = (NVMTLTexture *)dst;
      if (d && dl + d->_baseLevel > 0) (d->_parent ?: d)->_mipsWritten = YES;
      if (!s || !d) { nvlog("blit copyFromTexture: nil"); return; }
@@ -3240,7 +3291,7 @@ index 5fc2d53..c85cad1 100644
      if (sl >= s.mipmapLevelCount || dl >= d.mipmapLevelCount || ss >= nvmtl_texture_slice_count(s) || ds >= nvmtl_texture_slice_count(d)) {
          nvlog("blit copyFromTexture: subresource outside view"); return;
      }
-@@ -7976,6 +7987,7 @@ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbS
+@@ -7976,6 +8018,7 @@ static BOOL nvmtl_rb_root(NVMTLTexture *t) { return t && (t->_parent ?: t)->_rbS
      NVMTL_HZ_BLIT(src, dst);   // hazard model: a tracked blit
      NVMTLBuffer *b = (NVMTLBuffer *)src; NVMTLTexture *t = (NVMTLTexture *)dst;
      if (!b || !t) { nvlog("blit copyFromBuffer:toTexture: nil"); return; }
@@ -3248,7 +3299,7 @@ index 5fc2d53..c85cad1 100644
      if (!_cb->_resources) _cb->_resources = [NVMTLResSet new];
      [_cb->_resources addObject:b];
      [_cb->_resources addObject:t];
-@@ -8038,6 +8050,7 @@ destinationBytesPerImage:(NSUInteger)img { NVPROF(NVP2_ENC);
+@@ -8038,6 +8081,7 @@ destinationBytesPerImage:(NSUInteger)img { NVPROF(NVP2_ENC);
      NVMTL_HZ_BLIT(src, dst);   // hazard model: a tracked blit
      NVMTLTexture *t = (NVMTLTexture *)src; NVMTLBuffer *b = (NVMTLBuffer *)dst;
      if (!t || !b) { nvlog("blit copyFromTexture:toBuffer: nil"); return; }
@@ -3276,6 +3327,124 @@ index 0000000..12b93ad
 +    return origin < edge && size > edge - origin ? edge - origin : size;
 +}
 +#endif
+diff --git a/plugin/nvmtl_vk.c b/plugin/nvmtl_vk.c
+index 142ecdd..118b973 100644
+--- a/plugin/nvmtl_vk.c
++++ b/plugin/nvmtl_vk.c
+@@ -362,6 +362,12 @@ typedef struct nvmtl_grace_img { nvk_image img; void *bufview, *alias; uint64_t
+ static pthread_mutex_t g_grace_lock = PTHREAD_MUTEX_INITIALIZER;
+ static nvmtl_grace_img *g_grace_head, *g_grace_tail; static uint64_t g_grace_n, g_grace_reaped, g_cmd_finished_seq;
+ static void nvmtl_vk_image_destroy_now(nvk_image *i);
++// <wtl> what xg_readahead.h goes by: submissions of this process (and textures that went away), and those of the calling thread
++static _Atomic uint64_t g_xg_epoch; static _Thread_local uint64_t t_xg_own;
++void nvmtl_vk_gpu_touch(void) { atomic_fetch_add(&g_xg_epoch, 1); }
++uint64_t nvmtl_vk_gpu_epoch(void) { return atomic_load(&g_xg_epoch); }
++uint64_t nvmtl_vk_gpu_own(void) { return t_xg_own; }
++// </wtl>
+ static void nvmtl_dlss_views_drop(VkImage img);   // DLSS Super Resolution section, near the end
+ /* The lifetime horizon and all changes to its counts share g_grace_lock.
+    Diagnostic readers may read the atomic counts without that lock. Queue sequence
+@@ -9861,6 +9867,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
+         atomic_store(&g_named_any, 1);
+         pxe_submit_list(g_dev, (int)use.n, (const VkDeviceMemory *)use.m, use.how);
+     }
++    nvmtl_vk_gpu_touch(); t_xg_own++;   // <wtl/> before the submission, under its lock: xg_readahead.h
+     result = g_state == 1 ? pvkQueueSubmit(g_queue, 1, &si, fence) : VK_ERROR_DEVICE_LOST;
+     if (use.m) pxe_submit_list(g_dev, -1, NULL, NULL);
+     /* Keep the software sequence in the same order as actual queue submissions.
+@@ -10114,6 +10121,7 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b)
+ void nvmtl_vk_image_destroy(nvk_image *i)
+ {
+     if (g_state != 1 || !i || !i->img) return;
++    nvmtl_vk_gpu_touch();   // <wtl/> another texture may get this address
+     g_img_gone++;
+     pthread_mutex_lock(&g_sl_lock); nvmtl_im_died(&g_im, i->img, g_cmd_submitted); pthread_mutex_unlock(&g_sl_lock);
+     pthread_mutex_lock(&g_fx_lock);
+diff --git a/plugin/xg_readahead.h b/plugin/xg_readahead.h
+new file mode 100644
+index 0000000..890b4af
+--- /dev/null
++++ b/plugin/xg_readahead.h
+@@ -0,0 +1,79 @@
++// <wtl> Reading a texture back row by row.
++//
++// WebGL's readPixels in Safari and Chrome (ANGLE, FramebufferMtl::readPixelsImpl) calls -getBytes: once per row. Each call here is a
++// submission of its own and a wait for it, a quarter of a millisecond, so 1920x1080 took 275 ms (T14 Gen 4). When a second call asks for
++// the row next to the last one, of the same texture, the rows after it are fetched with it and handed out from memory.
++//
++// They are handed out only while nothing else was sent to the GPU: every submission of the process counts up `epoch`, and so does a
++// texture that goes away. Memory of this process alone: the caller leaves out surfaces, buffers and heaps, which others can write.
++#ifndef XG_READAHEAD_H
++#define XG_READAHEAD_H
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define XG_RA_BYTES (4u << 20)   // at most this much at a time
++#define XG_RA_FIRST 16u          // rows of the first read ahead; each following one is four times as long
++#define XG_RA_ROWS 8u            // calls for more rows than this are left alone
++
++typedef struct { const void *img; uint32_t level, layer, x, w, h; } xg_ra_key;
++typedef struct {
++    pthread_mutex_t lock;
++    xg_ra_key key; uint32_t y;   // the last block of rows handed out
++    int dir;                     // +1 or -1 once two calls have shown it
++    uint32_t grow, y0, rows;     // rows of the next read ahead; the rows held
++    uint64_t epoch; int valid;
++    uint8_t *px; size_t cap;
++    _Atomic unsigned long long hits, fills;
++} xg_ra;
++#define XG_RA_INIT { .lock = PTHREAD_MUTEX_INITIALIZER }
++
++typedef struct {
++    void *ctx;
++    int (*read)(void *ctx, void *dst, size_t row_bytes, uint32_t y, uint32_t rows);   // 0 = done; one submission, waited for
++    uint64_t (*epoch)(void *ctx);                                                     // submissions of the process so far
++    uint64_t (*own)(void *ctx);                                                       // those of the calling thread
++} xg_ra_ops;
++
++static inline void xg_ra_drop(xg_ra *r) { free(r->px); r->px = NULL; r->cap = 0; r->rows = 0; r->valid = 0; }
++
++// Rows y .. y+h-1 of an image of img_h rows. 1: they are in dst. 0: the caller reads them itself, as before.
++static inline int xg_ra_rows(xg_ra *r, const xg_ra_key *k, uint32_t y, uint32_t img_h, size_t bpp, void *dst, size_t row_bytes, const xg_ra_ops *o)
++{
++    const uint32_t h = k->h; const size_t tight = (size_t)k->w * bpp;
++    if (!h || h > XG_RA_ROWS || !k->w || !bpp || tight > XG_RA_BYTES / (4u * XG_RA_ROWS) || y >= img_h || h > img_h - y || row_bytes < tight) return 0;
++    if (pthread_mutex_trylock(&r->lock)) return 0;   // another thread is reading: this one goes the usual way
++    const int same = r->key.img == k->img && r->key.level == k->level && r->key.layer == k->layer && r->key.x == k->x && r->key.w == k->w && r->key.h == h;
++    const int step = !same ? 0 : (uint64_t)r->y + h == y ? 1 : (uint64_t)y + h == r->y ? -1 : 0;
++    if (!step || (r->dir && r->dir != step)) {   // the first call, or not the next row: only remembered
++        xg_ra_drop(r); r->key = *k; r->y = y; r->dir = 0; r->grow = XG_RA_FIRST;
++        pthread_mutex_unlock(&r->lock); return 0;
++    }
++    r->dir = step;
++    if (!(r->valid && o->epoch(o->ctx) == r->epoch && y >= r->y0 && y + h <= r->y0 + r->rows)) {
++        const uint32_t left = step > 0 ? img_h - y : y + h;   // rows from here to the edge, this block included
++        uint64_t n = (uint64_t)r->grow * h; const uint64_t most = XG_RA_BYTES / tight;
++        if (n > most) n = most;
++        if (n > left) n = left;
++        n -= n % h; if (n < h) n = h;
++        r->valid = 0;
++        if (r->cap < n * tight) { uint8_t *p = realloc(r->px, n * tight); if (!p) { xg_ra_drop(r); r->key.img = NULL; pthread_mutex_unlock(&r->lock); return 0; } r->px = p; r->cap = n * tight; }
++        const uint32_t y0 = step > 0 ? y : y + h - (uint32_t)n;
++        const uint64_t e0 = o->epoch(o->ctx), m0 = o->own(o->ctx);
++        if (o->read(o->ctx, r->px, tight, y0, (uint32_t)n)) { xg_ra_drop(r); r->key.img = NULL; pthread_mutex_unlock(&r->lock); return 0; }
++        // Good for later calls only if nothing but this read was sent meanwhile. For this call it is as good as a read of its own.
++        const uint64_t e1 = o->epoch(o->ctx);
++        r->valid = e1 - e0 == o->own(o->ctx) - m0; r->epoch = e1; r->y0 = y0; r->rows = (uint32_t)n;
++        if (r->grow < 65536u) r->grow *= 4u;
++        atomic_fetch_add(&r->fills, 1);
++    } else atomic_fetch_add(&r->hits, 1);
++    for (uint32_t i = 0; i < h; i++) memcpy((uint8_t *)dst + (size_t)i * row_bytes, r->px + (size_t)(y - r->y0 + i) * tight, tight);
++    r->y = y;
++    if (step > 0 ? y + h == img_h : y == 0) { xg_ra_drop(r); r->key.img = NULL; }   // the last row: the memory goes back
++    pthread_mutex_unlock(&r->lock);
++    return 1;
++}
++#endif
++// </wtl>
 diff --git a/translator/translator/Cargo.lock b/translator/translator/Cargo.lock
 index 5db5a23..825022e 100644
 --- a/translator/translator/Cargo.lock
