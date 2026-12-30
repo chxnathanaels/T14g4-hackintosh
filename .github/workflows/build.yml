@@ -14,6 +14,8 @@ jobs:
         with: {fetch-depth: 0}
       - name: the sleep rules against the driver's
         run: c++ -std=c++17 -O2 -Wall tests/dark_wake.cpp -o /tmp/dw && /tmp/dw && /tmp/dw | grep "1.0.4" | grep -v "DSP on at 0;" && exit 1 || true
+      - name: the Wi-Fi and Bluetooth test
+        run: bash tidur/tes-uji.sh $PWD/tidur/uji.sh
       - name: build
         run: |
           set -e; sw_vers; git show 46dce4c:out/LatSOFAudio-T14-Tahoe.zip > /tmp/old.zip; mkdir /tmp/old; ditto -x -k /tmp/old.zip /tmp/old
