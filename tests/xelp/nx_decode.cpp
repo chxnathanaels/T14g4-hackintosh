@@ -53,6 +53,13 @@ int main(int argc, char **argv)
         const enum intel_engine_class engine = blt ? INTEL_ENGINE_CLASS_COPY : INTEL_ENGINE_CLASS_RENDER;
         const char *pipeline = "";
         const int id = atoi(name.c_str() + name.find('#') + 1);
+        /* Packets the hardware only accepts as a group, seen since the last primitive. */
+        unsigned urb = 0, elements = 0, inst = 0, sgvs = 0, ptrs = 3, urb_size = 0, sbe_need = 0;
+        uint32_t sgv_el = 0;
+        bool el_seen = false;
+        auto rule = [&](bool ok, size_t at, const char *what) {
+            if (!ok) { printf("BAD %s dw[%zu]: %s\n", name.c_str(), at, what); bad++; }
+        };
         for (size_t i = 0; i < dw.size();) {
             const struct intel_group *g = intel_spec_find_instruction(spec, engine, &dw[i]);
             const int len = g ? intel_group_get_length(g, &dw[i]) : -1;
@@ -94,6 +101,48 @@ int main(int argc, char **argv)
                                (unsigned long long)it.raw_value);
                         bad++;
                     }
+                }
+            }
+            /* NX_STATE=1: the state in effect at each primitive, whatever packets were left out. */
+            static const bool want_state = getenv("NX_STATE") != nullptr;
+            static std::map<uint32_t, std::vector<uint32_t>> in_effect;
+            if (want_state) {
+                const uint32_t op = dw[i] >> 16;
+                if (i == 0 && name.find("from=0 ") != std::string::npos) in_effect.clear();
+                const bool pointer = op == 0x7824 || op == 0x780e || op == 0x7821 || op == 0x7823 || op == 0x780f || op == 0x7a00 /* PIPE_CONTROL */;
+                if ((dw[i] >> 27) == 0xf && !strcmp(n, "3DPRIMITIVE") == 0 && !pointer)
+                    in_effect[op == 0x7849 ? op | (dw[i + 1] & 0x3f) << 16 | 1u << 31 : op].assign(dw.begin() + i, dw.begin() + i + len);
+                if (!strcmp(n, "3DPRIMITIVE")) {
+                    printf("PRIM %s", name.substr(0, name.find(" ret=")).substr(0, name.find(" from=")).c_str());
+                    for (auto &k : in_effect) { uint32_t h = 2166136261u; for (uint32_t w : k.second) h = (h ^ w) * 16777619u; printf(" %x:%08x", k.first, h); }
+                    printf("\n");
+                }
+            }
+            if (info.verx10 == 120) {
+                const uint32_t op = dw[i] >> 16;
+                if (op >= 0x7858 && op <= 0x785b) {
+                    urb |= 1u << (op - 0x7858);
+                    if (op == 0x7858) urb_size = (dw[i + 1] & 0x1ff) + 1;
+                }
+                if (op == 0x7809) { el_seen = true; elements = (len - 1) / 2; inst = 0; sgvs = 0; }
+                if (op == 0x7849) inst |= 1u << (dw[i + 1] & 0x3f);
+                if (op == 0x784a) { sgvs |= 1; sgv_el = dw[i + 1]; }
+                if (op == 0x7856) sgvs |= 2;
+                if (op == 0x786d || op == 0x7815 || op == 0x7817) ptrs = 0;
+                if (op == 0x7826) ptrs |= 1;
+                if (op == 0x782a) ptrs |= 2;
+                if (op == 0x781f) /* SBE: read offset and length in pairs of 16-byte slots */
+                    sbe_need = ((dw[i + 1] >> 5 & 0x3f) + (dw[i + 1] >> 11 & 0x1f)) * 32;
+                if (!strcmp(n, "3DPRIMITIVE")) {
+                    rule(urb == 0 || urb == 0xf, i, "URB layout sent for some stages only");
+                    rule(bos.empty() || sbe_need <= urb_size * 64 || !urb_size, i, "pixel setup reads past the vertex entry");
+                    if (el_seen) {
+                        rule(inst == (1u << elements) - 1, i, "vertex elements without instancing for each");
+                        rule(sgvs == 3, i, "vertex elements without system generated values");
+                        rule(!(sgv_el >> 15 & 1) || (sgv_el & 0x3f) < elements, i, "vertex id in a missing element");
+                    }
+                    rule(ptrs == 3, i, "constants without binding table pointers");
+                    urb = 0; el_seen = false; ptrs = 3;
                 }
             }
             if (!strcmp(n, "3DPRIMITIVE"))

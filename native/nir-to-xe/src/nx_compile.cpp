@@ -182,6 +182,31 @@ bool nx_uses_push_args(nir_shader *nir)
     return false;
 }
 
+bool nx_is_ssbo_atomic(const nir_intrinsic_instr *i)
+{
+    return i->intrinsic == nir_intrinsic_ssbo_atomic || i->intrinsic == nir_intrinsic_ssbo_atomic_swap;
+}
+
+/* Buffer and image operations that no pass here rewrites.  Left alone they would run
+ * against binding table entry 0 or a Metal slot number, so the shader is refused. */
+bool nx_is_unhandled_resource(const nir_intrinsic_instr *i)
+{
+    switch (i->intrinsic) {
+    case nir_intrinsic_load_ubo:
+    case nir_intrinsic_load_ssbo:
+    case nir_intrinsic_store_ssbo:
+    case nir_intrinsic_ssbo_atomic:
+    case nir_intrinsic_ssbo_atomic_swap:
+    case nir_intrinsic_image_load:
+    case nir_intrinsic_image_store:
+        return false;
+    default: {
+        const char *n = nir_intrinsic_infos[i->intrinsic].name;
+        return strstr(n, "ssbo") || strstr(n, "image_") || strstr(n, "bindless") || strstr(n, "load_ubo");
+    }
+    }
+}
+
 int nx_lower_render_resources(nir_shader *nir, nx_shader_bin *out, char *err, size_t errlen)
 {
     /* The AIR indices are Metal binding slots. Hardware BTI 0 is the render target.
@@ -266,6 +291,15 @@ int nx_lower_render_resources(nir_shader *nir, nx_shader_bin *out, char *err, si
                             if (!buffer_access(intrin, intrin->src[1], intrin->src[2], access_size))
                                 return -ENOTSUP;
                             saw_store = true;
+                        } else if (nx_is_ssbo_atomic(intrin)) {
+                            if (!buffer_access(intrin, intrin->src[0], intrin->src[1], intrin->def.bit_size / 8u))
+                                return -ENOTSUP;
+                            saw_store = true;
+                        } else if (nx_is_unhandled_resource(intrin)) {
+                            if (err && errlen)
+                                snprintf(err, errlen, "nx_compile: unsupported buffer or image op %s",
+                                         nir_intrinsic_infos[intrin->intrinsic].name);
+                            return -ENOTSUP;
                         } else if (intrin->intrinsic == nir_intrinsic_load_ssbo_intel ||
                                    intrin->intrinsic == nir_intrinsic_store_ssbo_intel) {
                             if (err && errlen)
@@ -426,7 +460,7 @@ int nx_lower_render_resources(nir_shader *nir, nx_shader_bin *out, char *err, si
                 if (instr->type == nir_instr_type_intrinsic) {
                     nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
                     if (intrin->intrinsic == nir_intrinsic_load_ubo ||
-                        intrin->intrinsic == nir_intrinsic_load_ssbo) {
+                        intrin->intrinsic == nir_intrinsic_load_ssbo || nx_is_ssbo_atomic(intrin)) {
                         const unsigned slot = nir_src_as_uint(intrin->src[0]);
                         nir_builder b = nir_builder_at(nir_before_instr(instr));
                         nir_src_rewrite(&intrin->src[0],
@@ -590,9 +624,17 @@ int nx_lower_mem_to_inline(struct nir_shader *nir, nx_shader_bin *out, bool inli
                 }
                 const bool is_store_ssbo = ii->intrinsic == nir_intrinsic_store_ssbo;
                 const bool is_load = ii->intrinsic == nir_intrinsic_load_ssbo ||
-                                     ii->intrinsic == nir_intrinsic_load_ubo;
-                if (!is_store_ssbo && !is_load)
+                                     ii->intrinsic == nir_intrinsic_load_ubo ||
+                                     nx_is_ssbo_atomic(ii);
+                if (!is_store_ssbo && !is_load) {
+                    if (nx_is_unhandled_resource(ii)) {
+                        if (err && errlen)
+                            snprintf(err, errlen, "nx_compile: unsupported compute buffer or image op %s",
+                                     nir_intrinsic_infos[ii->intrinsic].name);
+                        return -ENOTSUP;
+                    }
                     continue;
+                }
                 nir_src *desc_src = is_store_ssbo ? &ii->src[1] : &ii->src[0];
                 nir_const_value *cv = nir_src_as_const_value(*desc_src);
                 if (!cv) {
@@ -636,7 +678,8 @@ int nx_lower_mem_to_inline(struct nir_shader *nir, nx_shader_bin *out, bool inli
                 const bool is_load_ssbo = ii->intrinsic == nir_intrinsic_load_ssbo;
                 const bool is_store_ssbo = ii->intrinsic == nir_intrinsic_store_ssbo;
                 const bool is_load_ubo = ii->intrinsic == nir_intrinsic_load_ubo;
-                if (!is_load_ssbo && !is_store_ssbo && !is_load_ubo)
+                const bool is_atomic = nx_is_ssbo_atomic(ii);
+                if (!is_load_ssbo && !is_store_ssbo && !is_load_ubo && !is_atomic)
                     continue;
 
                 nir_src *desc_src = is_store_ssbo ? &ii->src[1] : &ii->src[0];
@@ -672,12 +715,31 @@ int nx_lower_mem_to_inline(struct nir_shader *nir, nx_shader_bin *out, bool inli
                     off = nir_u2u64(&b, off);
                 nir_def *addr = nir_iadd(&b, base, off);
 
-                const unsigned align = std::max(4u, nir_intrinsic_align_mul(ii));
+                if (is_atomic) {
+                    nir_def *val;
+                    if (ii->intrinsic == nir_intrinsic_ssbo_atomic) {
+                        struct _nir_global_atomic_indices idx{};
+                        idx.atomic_op = nir_intrinsic_atomic_op(ii);
+                        val = _nir_build_global_atomic(&b, ii->def.bit_size, addr, ii->src[2].ssa, idx);
+                    } else {
+                        struct _nir_global_atomic_swap_indices idx{};
+                        idx.atomic_op = nir_intrinsic_atomic_op(ii);
+                        val = _nir_build_global_atomic_swap(&b, ii->def.bit_size, addr, ii->src[2].ssa,
+                                                            ii->src[3].ssa, idx);
+                    }
+                    nir_def_replace(&ii->def, val);
+                    continue;
+                }
+                /* The alignment the shader really has: an 8 or 16 bit element is not on a
+                 * dword boundary, and claiming so reads the wrong bytes. */
+                const unsigned elem = std::max(1u, (is_store_ssbo ? ii->src[0].ssa->bit_size : ii->def.bit_size) / 8u);
+                const unsigned align = nir_intrinsic_align_mul(ii) ? nir_intrinsic_align_mul(ii) : elem;
+                const unsigned align_off = nir_intrinsic_align_mul(ii) ? nir_intrinsic_align_offset(ii) : 0;
                 if (is_load_ssbo || is_load_ubo) {
                     struct _nir_load_global_indices idx{};
                     idx.access = nir_intrinsic_access(ii);
                     idx.align_mul = align;
-                    idx.align_offset = 0;
+                    idx.align_offset = align_off;
                     nir_def *val = _nir_build_load_global(&b, ii->def.num_components,
                                                           ii->def.bit_size, addr, idx);
                     nir_def_replace(&ii->def, val);
@@ -686,7 +748,7 @@ int nx_lower_mem_to_inline(struct nir_shader *nir, nx_shader_bin *out, bool inli
                     idx.write_mask = nir_intrinsic_write_mask(ii);
                     idx.access = nir_intrinsic_access(ii);
                     idx.align_mul = align;
-                    idx.align_offset = 0;
+                    idx.align_offset = align_off;
                     nir_def *val = ii->src[0].ssa;
                     _nir_build_store_global(&b, val, addr, idx);
                     nir_instr_remove(instr);
@@ -1315,7 +1377,7 @@ bool nx_cache_compute_key(nx_air_stage stage, const nx_devinfo *dev, const nir_s
         return false;
     }
 
-    static const char kTag[] = "NXSC-v7|mesa-26.2.5";
+    static const char kTag[] = "NXSC-v8|mesa-26.2.5";
     const uint32_t meta[6] = {
         (uint32_t)sizeof(nx_shader_bin),
         (uint32_t)stage,

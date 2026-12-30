@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -52,6 +53,8 @@ void *nx_bo_map_wb(nx_bo *bo);
  * 提交时对象带 EXEC_OBJECT_PINNED | EXEC_OBJECT_SUPPORTS_48B_ADDRESS 与 I915_EXEC_NO_RELOC。 */
 uint64_t nx_bo_gpu_addr(const nx_bo *bo);
 size_t nx_bo_size(const nx_bo *bo);
+/* The buffer was used before and still holds what it held then. */
+bool nx_bo_recycled(const nx_bo *bo);
 
 /* 查询后端是否支持 GPU timeline syncobj（I915_PARAM_HAS_EXEC_TIMELINE_FENCES + DRM_CAP_SYNCOBJ_TIMELINE）。 */
 int nx_device_has_timeline(const nx_device *d);

@@ -69,6 +69,7 @@ struct nx_bo {
     void *map;          // nx_bo_map 成功后保持到 nx_bo_free
     uint64_t map_flag;  // I915_MMAP_OFFSET_WC / I915_MMAP_OFFSET_WB（0 = 未映射）
     bool userptr;       // GEM_USERPTR：map 是调用方的页，不能 munmap
+    bool recycled;      // came back from bo_pool with its old contents
     bool foreign;       // GEM_OPEN：外部共享 BO，不进 bo_pool、不 munmap
     uint32_t flink_name;// 缓存的 GEM_FLINK 全局名（0 = 未导出）
 };
@@ -384,8 +385,10 @@ extern "C" nx_bo *nx_bo_alloc(nx_device *d, size_t size, char *err, size_t errle
         d->stat_pool_miss++;
     }
     nx_dev_unlock(d);
-    if (reused)
+    if (reused) {
+        reused->recycled = true;
         return reused;
+    }
 
     uint32_t create_handle = 0;
     int create_ret = -1;
@@ -807,6 +810,8 @@ extern "C" uint64_t nx_bo_gpu_addr(const nx_bo *bo)
 {
     return bo ? bo->gpu_va : 0;
 }
+
+extern "C" bool nx_bo_recycled(const nx_bo *bo) { return bo && bo->recycled; }
 
 extern "C" size_t nx_bo_size(const nx_bo *bo)
 {

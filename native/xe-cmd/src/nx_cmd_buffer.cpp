@@ -3,6 +3,7 @@
 //
 // 只做 dword 追加与两条 MI 命令；genxml 打包、地址回填、状态块都在 M0 里补。
 
+#include <initializer_list>
 #include "nx_cmd.h"
 
 #include <errno.h>
@@ -36,6 +37,8 @@ extern "C" nx_cmd_buf *nx_cmd_create(size_t initial_dwords)
     }
     c->len = 0;
     c->cap = initial_dwords;
+    static const bool send_all = getenv("NX_SEND_ALL") != NULL;
+    c->track.send_all = send_all;
     return c;
 }
 
@@ -73,12 +76,28 @@ extern "C" void nx_cmd_shadow_reset(nx_cmd_buf *c)
     c->track.dyn_valid = 0;
 }
 
+/* Send the next packet of this kind even when it did not change (h: opcode half of the header). */
+static void nx_cmd_shadow_forget(nx_cmd_track &t, uint32_t h)
+{
+    for (uint32_t i = 0; i < NX_CMD_SHADOW_SLOTS; i++)
+        if ((t.shadow_key[i] & 0x1ffffu) == (h | 0x10000u))
+            t.shadow_len[i] = 0; /* the slot stays taken, so probing still finds the others */
+}
+
+extern "C" void nx_cmd_constants_changed(nx_cmd_buf *c)
+{
+    if (!c)
+        return;
+    for (uint32_t h = 0x7826u; h <= 0x782au; h++) /* 3DSTATE_BINDING_TABLE_POINTERS_VS..PS */
+        nx_cmd_shadow_forget(c->track, h);
+}
+
 extern "C" int nx_cmd_emit_state(nx_cmd_buf *c, const uint32_t *dw, size_t n)
 {
     /* GFXPIPE 3DSTATE_*: type 3, subtype 3, opcode 0 or 1. */
     const uint32_t h = n ? dw[0] : 0;
     const bool state = (h >> 27) == 0xfu && ((h >> 24) & 7u) <= 1u;
-    if (!c || !state || n > NX_CMD_SHADOW_DWORDS)
+    if (!c || !state || n > NX_CMD_SHADOW_DWORDS || c->track.send_all)
         return nx_cmd_emit_array(c, dw, n);
     /* 3DSTATE_VF_INSTANCING programs one vertex element at a time. */
     uint32_t key = (h >> 16) | 0x10000u;
@@ -96,6 +115,11 @@ extern "C" int nx_cmd_emit_state(nx_cmd_buf *c, const uint32_t *dw, size_t n)
         t.saved_packets++;
         return 0;
     }
+    /* Vertex elements, their instancing and the system generated values go out as one
+     * group, as in ANV. */
+    if ((h >> 16) == 0x7809u)
+        for (uint32_t k : { 0x7849u, 0x784au, 0x7856u })
+            nx_cmd_shadow_forget(t, k);
     if (!t.shadow_key[slot] || t.shadow_key[slot] == key) {
         t.shadow_key[slot] = key;
         t.shadow_len[slot] = (uint32_t)n;

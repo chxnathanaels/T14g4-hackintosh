@@ -222,6 +222,16 @@ int nx_pack_emit(nx_cmd_buf *c, size_t length, const T &st, Pack pack)
     return kXeLp ? nx_cmd_emit_state(c, dw, length) : nx_cmd_emit_array(c, dw, length);
 }
 
+/* For packets that must not be left out when unchanged. */
+template <typename T, typename Pack>
+int nx_pack_emit_always(nx_cmd_buf *c, size_t length, const T &st, Pack pack)
+{
+    uint32_t dw[64] = {};
+    assert(length <= 64);
+    pack(nullptr, dw, &st);
+    return nx_cmd_emit_array(c, dw, length);
+}
+
 /* Xe-LP has no separate untyped dataport cache (HDC pipeline flush covers it), and
  * Wa_1409600907 wants a depth stall with every depth cache flush. */
 void nx_pc_set_untyped(struct GENX(PIPE_CONTROL) *pc, bool untyped)
@@ -1404,7 +1414,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
     if (kXeLp) {
         const uint32_t local[5] = { kOffCCViewport, kOffBlend, kOffColorCalc, kOffScissor, kOffSFClip };
         for (int i = 0; i < 5; i++) {
-            if ((track->dyn_valid & (1u << i)) && memcmp(track->dyn_copy[i], state + local[i], 64) == 0) {
+            if (!track->send_all && (track->dyn_valid & (1u << i)) && memcmp(track->dyn_copy[i], state + local[i], 64) == 0) {
                 dyn_off[i] = track->dyn_off[i];
                 continue;
             }
@@ -1512,6 +1522,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
     }
 
     /* ---- URB 分配（VS urb_entry_size 与上一笔相同时可跳过；变化时必须重发，否则会溢出 URB） ---- */
+    bool urb_same = false;
 #if GFX_VERx10 < 125
     if (!skip_urb && track->urb_valid) {
         /* Wa_16014912113: when the layout changes inside a batch, first repeat the old
@@ -1520,6 +1531,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         for (int i = 0; i <= MESA_SHADER_GEOMETRY; i++)
             same &= track->urb_size[i] == urb.size[i] && track->urb_start[i] == urb.start[i] &&
                     track->urb_entries[i] == urb.entries[i];
+        urb_same = same && !track->send_all;
         for (int i = 0; !same && i <= MESA_SHADER_GEOMETRY; i++) {
             struct GENX(3DSTATE_URB_ALLOC_VS) u = { GENX(3DSTATE_URB_ALLOC_VS_header) };
             u._3DCommandSubOpcode += (uint32_t)i;
@@ -1528,7 +1540,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
             u.VSURBStartingAddressSliceN = track->urb_start[i];
             u.VSNumberofURBEntriesSlice0 = i == 0 ? 256 : 0;
             u.VSNumberofURBEntriesSliceN = i == 0 ? 256 : 0;
-            ret = nx_pack_emit(c, GENX(3DSTATE_URB_ALLOC_VS_length), u,
+            ret = nx_pack_emit_always(c, GENX(3DSTATE_URB_ALLOC_VS_length), u,
                                GENX(3DSTATE_URB_ALLOC_VS_pack));
             if (ret) return ret;
         }
@@ -1548,7 +1560,9 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         }
         track->urb_valid = 1;
     }
-    if (!(d->batch_flags & NX_CMD_DRAW_SKIP_URB_ALLOC)) {
+    /* The four 3DSTATE_URB_ALLOC packets only take effect together (PRM: the others "must also
+     * be programmed in order for the programming of this state to be valid"): all or none. */
+    if (!(d->batch_flags & NX_CMD_DRAW_SKIP_URB_ALLOC) && !urb_same) {
         for (int i = 0; i <= MESA_SHADER_GEOMETRY; i++) {
             struct GENX(3DSTATE_URB_ALLOC_VS) u = { GENX(3DSTATE_URB_ALLOC_VS_header) };
             u._3DCommandSubOpcode += (uint32_t)i;
@@ -1558,7 +1572,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
             u.VSURBStartingAddressSliceN = urb.start[i];
             u.VSNumberofURBEntriesSlice0 = urb.entries[i];
             u.VSNumberofURBEntriesSliceN = urb.entries[i];
-            ret = nx_pack_emit(c, GENX(3DSTATE_URB_ALLOC_VS_length), u,
+            ret = nx_pack_emit_always(c, GENX(3DSTATE_URB_ALLOC_VS_length), u,
                                GENX(3DSTATE_URB_ALLOC_VS_pack));
             if (ret) return ret;
         }
@@ -1597,11 +1611,12 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
             GENX(3DSTATE_CONSTANT_PS_pack)(nullptr, block + n, &cps);
             n += GENX(3DSTATE_CONSTANT_PS_length);
         }
-        if (track->const_block_len != n || memcmp(track->const_block, block, n * 4) != 0) {
+        if (track->send_all || track->const_block_len != n || memcmp(track->const_block, block, n * 4) != 0) {
             memcpy(track->const_block, block, n * 4);
             track->const_block_len = n;
             ret = nx_cmd_emit_array(c, block, n);
             if (ret) return ret;
+            nx_cmd_constants_changed(c);
         }
     }
 #else
@@ -2144,7 +2159,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         /* Re-programming the depth buffer flushes and stalls, so only when it changed. */
         const uint32_t ds_len = dev.isl.ds.size / 4;
         bool depth_same = false;
-        if (track->depth_block_len == ds_len && memcmp(track->depth_block, ds_dw, ds_len * 4) == 0)
+        if (!track->send_all && track->depth_block_len == ds_len && memcmp(track->depth_block, ds_dw, ds_len * 4) == 0)
             depth_same = true;
         memcpy(track->depth_block, ds_dw, ds_len * 4);
         track->depth_block_len = ds_len;

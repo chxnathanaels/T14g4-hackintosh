@@ -85,6 +85,7 @@ extern "C" void *nx_bo_map(nx_bo *b) { return b ? b->map : NULL; }
 extern "C" void *nx_bo_map_wb(nx_bo *b) { return b ? b->map : NULL; }
 extern "C" uint64_t nx_bo_gpu_addr(const nx_bo *b) { return b ? b->va : 0; }
 extern "C" size_t nx_bo_size(const nx_bo *b) { return b ? b->size : 0; }
+extern "C" bool nx_bo_recycled(const nx_bo *) { return false; }
 extern "C" int nx_device_has_timeline(const nx_device *) { return getenv("NX_NULL_TIMELINE") ? 1 : 0; }
 extern "C" nx_timeline *nx_timeline_create(nx_device *, uint64_t v, char *, size_t) { return new nx_timeline{v}; }
 extern "C" void nx_timeline_destroy(nx_device *, nx_timeline *t) { delete t; }

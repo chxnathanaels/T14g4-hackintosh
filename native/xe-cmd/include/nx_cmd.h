@@ -43,11 +43,14 @@ typedef struct nx_cmd_track {
     uint32_t dyn_off[5];
     uint32_t dyn_valid;
     uint32_t saved_packets;
+    uint32_t send_all;          /* NX_SEND_ALL=1: leave nothing out (to find out whether leaving out is at fault) */
 } nx_cmd_track;
 /* Forget the shadow copies (after anything that changes what the pointers mean). */
 void nx_cmd_shadow_reset(nx_cmd_buf *c);
 /* Append a state packet unless the same bytes are already in effect. */
 int nx_cmd_emit_state(nx_cmd_buf *c, const uint32_t *dw, size_t n);
+/* New push constants went out: send the binding table pointers again with them. */
+void nx_cmd_constants_changed(nx_cmd_buf *c);
 nx_cmd_track *nx_cmd_tracking(nx_cmd_buf *c);
 
 size_t nx_cmd_len(const nx_cmd_buf *c);          /* 当前 dword 数 */

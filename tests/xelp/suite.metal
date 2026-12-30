@@ -33,6 +33,33 @@ kernel void atomics(device atomic_uint *a [[buffer(0)]], device const uint *v [[
 { atomic_fetch_add_explicit(&a[v[i] & 15u], 1u, memory_order_relaxed);
   atomic_fetch_max_explicit(&a[16], v[i], memory_order_relaxed); }
 
+// Every other kind of atomic, with and without its result.
+kernel void atomics_more(device atomic_uint *a [[buffer(0)]], device atomic_int *s [[buffer(1)]],
+                         device uint *seen [[buffer(2)]], uint i [[thread_position_in_grid]])
+{
+    seen[atomic_fetch_add_explicit(&a[0], 1u, memory_order_relaxed) & 65535u] = 1u;  // each number once
+    atomic_fetch_or_explicit(&a[1], 1u << (i & 31u), memory_order_relaxed);
+    atomic_fetch_and_explicit(&a[2], ~(1u << (i & 15u)), memory_order_relaxed);
+    atomic_fetch_xor_explicit(&a[3], i, memory_order_relaxed);
+    atomic_fetch_min_explicit(&s[0], int(i) - 40000, memory_order_relaxed);
+    atomic_fetch_max_explicit(&s[1], int(i) - 40000, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&s[2], 3, memory_order_relaxed);
+    uint old = atomic_load_explicit(&a[4], memory_order_relaxed);
+    if (i < 256u)
+        while (!atomic_compare_exchange_weak_explicit(&a[4], &old, old + i, memory_order_relaxed, memory_order_relaxed)) {}
+    if (i == 77u) atomic_store_explicit(&a[5], 1234u, memory_order_relaxed);
+}
+
+// Elements smaller than a register: every byte and half word must land in its own place.
+kernel void small_types(device const uchar *b [[buffer(0)]], device const ushort *h [[buffer(1)]],
+                        device uchar *ob [[buffer(2)]], device ushort *oh [[buffer(3)]],
+                        device packed_uchar3 *o3 [[buffer(4)]], uint i [[thread_position_in_grid]])
+{
+    ob[i] = uchar(b[i] * 3 + 1);
+    oh[i] = ushort(h[i] ^ ushort(b[i]));
+    o3[i] = packed_uchar3(b[i], uchar(h[i]), uchar(h[i] >> 8));
+}
+
 struct Params { uint width, steps; float a, b; };
 kernel void mandel(device uint *dst [[buffer(0)]], constant Params &p [[buffer(1)]],
                    uint2 g [[thread_position_in_grid]])
@@ -88,6 +115,7 @@ struct VOut { float4 pos [[position]]; float2 uv; float4 col; float flatv [[flat
 struct U { float4x4 m; float4 tint; };
 vertex VOut quad_vs(VIn in [[stage_in]], constant U &u [[buffer(1)]], uint iid [[instance_id]])
 { VOut o; o.pos = u.m * float4(in.pos, 0, 1); o.uv = in.uv; o.col = in.col; o.flatv = float(iid); return o; }
+fragment float4 col_fs(VOut in [[stage_in]]) { return in.col; }
 fragment float4 quad_fs(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],
                         constant U &u [[buffer(0)]])
 { return t.sample(s, in.uv) * in.col * u.tint + in.flatv * 0.001f; }

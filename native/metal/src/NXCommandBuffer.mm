@@ -229,6 +229,9 @@ static bool nx_cb_needs_sync_completion(NXCommandBuffer *cb)
         _bo = NULL;
         return nil;
     }
+    /* Metal hands out new buffers cleared to zero. */
+    if (nx_bo_recycled(_bo))
+        memset(nx_bo_map(_bo), 0, length);
     return self;
 }
 
