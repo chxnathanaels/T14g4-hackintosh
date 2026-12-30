@@ -1,26 +1,26 @@
-AccelXE uji, mode quick, 2026-12-30 07:19:35 +0000
+AccelXE uji, mode quick, 2026-12-30 07:42:49 +0000
 AccelXE         : Intel(R) Iris(R) Xe Graphics (RPL-U) (NativeXe)
 driver sekarang : Apple Paravirtual device
 komputasi:
-  SALAH  fill             20.013 ms | driver sekarang    0.823 ms (0.04x)  <- 65535 dari 65536 nilai beda
-  SALAH  groups            0.705 ms | driver sekarang    0.756 ms (1.07x)  <- 65536 dari 65536 nilai beda
-  SALAH  reduce_local     10.939 ms | driver sekarang    0.907 ms (0.08x)  <- 1024 dari 1024 nilai beda
-  SALAH  atomics          13.687 ms | driver sekarang    0.760 ms (0.06x)  <- 17 dari 17 nilai beda
-  SALAH  atomics_more      0.754 ms | driver sekarang    1.372 ms (1.82x)  <- 65544 dari 65545 nilai beda
-  SALAH  small_types       9.120 ms | driver sekarang    0.749 ms (0.08x)  <- 65536 dari 65536 nilai beda
-  SALAH  mandel            0.494 ms | driver sekarang    1.828 ms (3.70x)  <- 1 dari 1 nilai beda
-  SALAH  many_buffers     25.108 ms | driver sekarang    0.721 ms (0.03x)  <- 60494 dari 65536 nilai beda
-  SALAH  matmul            5.816 ms | driver sekarang    1.056 ms (0.18x)  <- 493 dari 450 nilai beda
-  SALAH  spill             6.241 ms | driver sekarang    0.748 ms (0.12x)  <- 1024 dari 1024 nilai beda
-  SALAH  tex_blur          1.683 ms | driver sekarang    1.593 ms (0.95x)  <- 262144 dari 262144 nilai beda
+  SALAH  fill             12.060 ms | driver sekarang    0.717 ms (0.06x)  <- 65535 dari 65536 nilai beda
+  SALAH  groups            0.591 ms | driver sekarang    0.755 ms (1.28x)  <- 65536 dari 65536 nilai beda
+  SALAH  reduce_local     12.123 ms | driver sekarang    0.764 ms (0.06x)  <- 1024 dari 1024 nilai beda
+  SALAH  atomics          12.581 ms | driver sekarang    0.647 ms (0.05x)  <- 17 dari 17 nilai beda
+  SALAH  atomics_more      0.726 ms | driver sekarang    1.368 ms (1.88x)  <- 65544 dari 65545 nilai beda
+  SALAH  small_types       9.164 ms | driver sekarang    0.825 ms (0.09x)  <- 65536 dari 65536 nilai beda
+  SALAH  mandel            0.777 ms | driver sekarang    1.996 ms (2.57x)  <- 1 dari 1 nilai beda
+  SALAH  many_buffers     25.746 ms | driver sekarang    0.807 ms (0.03x)  <- 60494 dari 65536 nilai beda
+  SALAH  matmul            5.959 ms | driver sekarang    1.082 ms (0.18x)  <- 493 dari 450 nilai beda
+  SALAH  spill             6.784 ms | driver sekarang    0.812 ms (0.12x)  <- 1024 dari 1024 nilai beda
+  SALAH  tex_blur          1.797 ms | driver sekarang    1.558 ms (0.87x)  <- 262144 dari 262144 nilai beda
 gambar:
-  SALAH  green_fs x1       0.847 ms | driver sekarang    0.786 ms (0.93x)  <- 262144 dari 262144 nilai beda
-  SALAH  heavy_fs x1       0.789 ms | driver sekarang    2.608 ms (3.30x)  <- 262144 dari 262144 nilai beda
-  SALAH  col_fs x1         1.175 ms | driver sekarang    0.767 ms (0.65x)  <- 262144 dari 262144 nilai beda
-  SALAH  quad_fs x1        2.304 ms | driver sekarang    0.806 ms (0.35x)  <- 262144 dari 262144 nilai beda
-  SALAH  quad_fs x50       4.719 ms | driver sekarang    2.969 ms (0.63x)  <- 262144 dari 262144 nilai beda
-  SALAH  discard_fs x1     5.029 ms | driver sekarang    0.838 ms (0.17x)  <- 262144 dari 262144 nilai beda
-  SALAH  mrt_fs x1         2.214 ms | driver sekarang    0.907 ms (0.41x)  <- 262144 dari 262144 nilai beda
-  SALAH  depth_fs x4       2.390 ms | driver sekarang    1.131 ms (0.47x)  <- 262144 dari 262144 nilai beda
-  SALAH  blur_fs x4        4.607 ms | driver sekarang    2.102 ms (0.46x)  <- 262144 dari 262144 nilai beda
+  SALAH  green_fs x1       0.895 ms | driver sekarang    0.711 ms (0.79x)  <- 262144 dari 262144 nilai beda
+  SALAH  heavy_fs x1       1.022 ms | driver sekarang    2.629 ms (2.57x)  <- 262144 dari 262144 nilai beda
+  SALAH  col_fs x1         1.060 ms | driver sekarang    0.775 ms (0.73x)  <- 262144 dari 262144 nilai beda
+  SALAH  quad_fs x1        2.547 ms | driver sekarang    0.742 ms (0.29x)  <- 262144 dari 262144 nilai beda
+  SALAH  quad_fs x50       4.127 ms | driver sekarang    2.951 ms (0.72x)  <- 262144 dari 262144 nilai beda
+  SALAH  discard_fs x1     3.031 ms | driver sekarang    0.728 ms (0.24x)  <- 262144 dari 262144 nilai beda
+  SALAH  mrt_fs x1         1.859 ms | driver sekarang    0.709 ms (0.38x)  <- 262144 dari 262144 nilai beda
+  SALAH  depth_fs x4       2.131 ms | driver sekarang    1.012 ms (0.47x)  <- 262144 dari 262144 nilai beda
+  SALAH  blur_fs x4        3.337 ms | driver sekarang    1.912 ms (0.57x)  <- 262144 dari 262144 nilai beda
 HASIL: 0 ok, 20 salah atau gagal
