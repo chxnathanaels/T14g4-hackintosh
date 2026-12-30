@@ -13,7 +13,7 @@ int main(int c,char**v){@autoreleasepool{ setvbuf(stdout,0,_IONBF,0); outd=@(v[2
  id<MTLDevice> d=MTLCreateSystemDefaultDevice(); printf("device %s\n",d.name.UTF8String); if(!d) return 2;
  Class k=object_getClass(d); Method m=class_getInstanceMethod(k,@selector(newLibraryWithSource:options:error:)); if(m) o1=(void*)method_setImplementation(m,(IMP)h1);
  m=class_getInstanceMethod(k,@selector(newLibraryWithSource:options:completionHandler:)); if(m) o2=(void*)method_setImplementation(m,(IMP)h2);
- NSString *L=@(v[1]); void*g=dlopen([L stringByAppendingString:@"/libGLESv2.dylib"].UTF8String,RTLD_NOW|RTLD_GLOBAL); if(!g){puts(dlerror());return 3;}
+ NSString *L=@(v[1]); void*g=dlopen(L.UTF8String,RTLD_NOW|RTLD_GLOBAL); if(!g){puts(dlerror());return 3;}
 #define G(r,n,...) r(*n)(__VA_ARGS__)=dlsym(g,#n); if(!n) n=dlsym(g,"E" #n); if(!n) printf("no " #n "\n");
  void*(*eglGetPlatformDisplay)(unsigned,void*,const P*)=dlsym(g,"EGL_GetPlatformDisplay"); I(*init)(void*,I*,I*)=dlsym(g,"EGL_Initialize"); I(*cc)(void*,const I*,void**,I,I*)=dlsym(g,"EGL_ChooseConfig");
  void*(*mk)(void*,void*,void*,const I*)=dlsym(g,"EGL_CreateContext"); I(*mc)(void*,void*,void*,void*)=dlsym(g,"EGL_MakeCurrent"); I(*er)(void)=dlsym(g,"EGL_GetError"); void*(*pa)(const char*)=dlsym(g,"EGL_GetProcAddress"); void*(*pb)(void*,void*,const I*)=dlsym(g,"EGL_CreatePbufferSurface");
