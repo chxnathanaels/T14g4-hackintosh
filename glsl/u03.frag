@@ -1,0 +1,4 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 uv;out vec4 o;
+vec4 fx(sampler2D s,vec2 p,vec3 a,vec3 b,float k){vec4 c=texture(s,p);vec3 q=c.rgb;for(int i=0;i<5;i++){vec4 d=texture(s,p+float(i)*k);if(d.a<.01)continue;q=mix(q,d.rgb*a+b,d.a);if(q.r>1.5)break;}q=pow(max(q,vec3(0)),a);q=q/(q+b+1e-3);return vec4(q,c.a);}
+uniform sampler2D t,m;uniform float k;uniform int n;vec4 sel(int i,vec2 p,vec3 z){if(i==0)return fx(t,p,z,vec3(1.),k);if(i==1)return fx(m,p,vec3(1.),z,k);return vec4(1.);}void main(){vec4 a=sel(n,uv,vec3(1.)),b=sel(n+1,uv,vec3(1.));o=mix(a,b,sel(n+2,uv,vec3(.5)).r);}

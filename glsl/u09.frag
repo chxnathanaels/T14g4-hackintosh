@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 uv;out vec4 o;
+struct P{vec3 a;float e;vec3 g;};uniform P p;uniform sampler2D t,l;uniform float amt;vec3 ap(sampler2D s,vec3 c,vec3 g){vec3 r;for(int i=0;i<3;i++)r[i]=texture(s,vec2(c[i]*g[i],.5)).r;return r;}vec3 all(vec3 c,vec3 g){c=ap(l,c,g);c=pow(c,g);c=ap(l,c,vec3(1.));if(amt>.5)c=ap(l,c,vec3(1.));return c;}void main(){vec4 c=texture(t,uv);c.rgb=all(c.rgb,p.g);c.rgb=all(c.rgb,vec3(1.));o=c;}

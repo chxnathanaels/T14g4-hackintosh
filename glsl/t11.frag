@@ -1,2 +1,0 @@
-precision highp float;varying vec2 uv;
-uniform sampler2D tex;uniform sampler2D mask;uniform bool hasMask;uniform vec4 fx[4];vec4 get(sampler2D s,vec2 p,bool m){vec4 c=texture2D(s,p);if(m){c=vec4(c.rgb,1.);}return c;}vec3 tone(vec3 c){for(int i=0;i<4;i++){vec4 f=fx[i];if(f.w==0.)continue;if(f.w<1.5)c=c*f.x+f.y;else if(f.w<2.5)c=pow(max(c,vec3(0.)),vec3(f.x));else c=mix(vec3(dot(c,vec3(.3,.6,.1))),c,f.x);}return c;}void main(){vec4 c=get(tex,uv,false);if(hasMask)c*=get(mask,uv,true).r;c.rgb=tone(c.rgb);gl_FragColor=c;}

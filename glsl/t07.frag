@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
-uniform sampler2D t;uniform float k;vec3 adj(vec3 c){float l=dot(c,vec3(.2126,.7152,.0722));return k>0.?mix(c,vec3(1.),k):c*(1.+k);}vec4 pm(sampler2D s,vec2 p){vec4 c=texture(s,p);return c.a>0.?vec4(c.rgb/c.a,c.a):vec4(0);}void main(){vec4 c=pm(t,uv);c.rgb=adj(c.rgb);bvec3 z=greaterThan(c.rgb,vec3(.5));c.rgb=vec3(z.x?1.:c.r,z.y?1.:c.g,z.z?1.:c.b);o=c;}

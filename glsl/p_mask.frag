@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp sampler3D;in vec2 uv;out vec4 o;
-uniform sampler2D t,m;uniform sampler2D n;uniform vec4 r;uniform int md;vec4 pick(int i,vec2 p){if(i==0)return texture(t,p);if(i==1)return texture(m,p);return texture(n,p);}void main(){vec4 c=pick(md,uv),d=pick(md+1,uv*r.xy+r.zw);vec3 q=c.rgb;for(int i=0;i<3;++i){q[i]=q[i]<.5?2.*q[i]*d[i]:1.-2.*(1.-q[i])*(1.-d[i]);}o=vec4(q,1);}

@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 uv;out vec4 o;
+uniform sampler2D t;uniform bool f;vec3 h(vec3 c,vec3 w){float m=max(c.r,max(c.g,c.b));if(m>w.x)return w;return c/m;}vec4 rd(sampler2D s,vec2 p){if(any(lessThan(p,vec2(0)))||any(greaterThan(p,vec2(1))))return vec4(1.);return texture(s,p);}void main(){vec4 a=rd(t,uv),b=rd(t,uv*3.-1.);vec3 q=h(a.rgb,vec3(1.));if(f)q=h(b.rgb*q,vec3(1.));o=vec4(q,1.);}

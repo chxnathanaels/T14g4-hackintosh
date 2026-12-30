@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp sampler3D;in vec2 uv;out vec4 o;
-uniform sampler2D t;uniform float r;vec4 s4(sampler2D x,vec2 p,float l){vec2 z=vec2(textureSize(x,int(l)));return textureLod(x,p+.5/z,l)+textureLod(x,p-.5/z,l);}vec4 bi(sampler2D x,vec2 p){vec4 a=s4(x,p,floor(r)),b=s4(x,p,ceil(r));return mix(a,b,fract(r));}void main(){vec4 a=vec4(0);for(float i=0.;i<r;i++)a+=bi(t,uv+i*.01);o=a;}

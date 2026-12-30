@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;in vec2 uv;out vec4 o;
+uniform sampler2D t,g;uniform int r;vec4 at(sampler2D s,ivec2 p){ivec2 z=textureSize(s,0);p=clamp(p,ivec2(0),z-ivec2(1));return texelFetch(s,p,0);}vec4 run(sampler2D s,ivec2 p,vec4 d){vec4 a=d;for(int i=-r;i<=r;i++){vec4 q=at(s,p+ivec2(i,0));if(q.a==0.)continue;a+=q;a*=at(s,p+ivec2(0,i));}return a;}void main(){ivec2 p=ivec2(gl_FragCoord.xy);o=run(t,p,vec4(1.))+run(g,p,vec4(0.))*run(t,p/2,vec4(1.));}

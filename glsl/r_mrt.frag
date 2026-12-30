@@ -1,2 +1,0 @@
-#version 300 es
-precision highp float;in vec2 uv;layout(location=0) out vec4 o;layout(location=1) out vec4 o1;uniform sampler2D t;precision highp sampler2DArray;uniform sampler2DArray ar;void main(){o=texture(t,uv);o1=texture(ar,vec3(uv,o.r*4.));}

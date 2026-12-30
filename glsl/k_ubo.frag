@@ -1,6 +1,0 @@
-#version 300 es
-precision highp float;precision highp sampler3D;in vec2 uv;out vec4 o;
-vec3 toH(vec3 c){float a=max(max(c.r,c.g),c.b),b=min(min(c.r,c.g),c.b),l=(a+b)/2.;vec3 h=vec3(0,0,l);if(a!=b){float d=a-b;h.y=l>.5?d/(2.-a-b):d/(a+b);if(a==c.r)h.x=(c.g-c.b)/d+(c.g<c.b?6.:0.);else if(a==c.g)h.x=(c.b-c.r)/d+2.;else h.x=(c.r-c.g)/d+4.;h.x/=6.;}return h;}
-float hu(float p,float q,float t){if(t<0.)t+=1.;if(t>1.)t-=1.;if(t<1./6.)return p+(q-p)*6.*t;if(t<.5)return q;if(t<2./3.)return p+(q-p)*(2./3.-t)*6.;return p;}
-vec3 fromH(vec3 h){if(h.y==0.)return vec3(h.z);float q=h.z<.5?h.z*(1.+h.y):h.z+h.y-h.z*h.y,p=2.*h.z-q;return vec3(hu(p,q,h.x+1./3.),hu(p,q,h.x),hu(p,q,h.x-1./3.));}
-struct A{float b,c,s,h;vec4 tint;mat3 m;};layout(std140) uniform U{A a;int mode;vec4 w[8];};uniform sampler2D t;vec4 load(sampler2D x,vec2 p,A q){vec4 c=texture(x,p);c.rgb=q.m*c.rgb+q.b;return c;}void main(){vec4 c=load(t,uv,a);switch(mode){case 0:c.rgb*=a.c;break;case 1:c.rgb=fromH(toH(c.rgb));break;case 2:for(int i=0;i<8;i++)c+=w[i]*texture(t,uv+w[i].xy);break;default:c=vec4(1);}o=c;}

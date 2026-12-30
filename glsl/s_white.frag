@@ -1,2 +1,0 @@
-precision highp float;varying vec2 uv;
-uniform sampler2D t;uniform vec4 v[6];uniform int n;vec3 ov(vec3 a,vec3 b){return mix(2.*a*b,vec3(1.)-2.*(vec3(1.)-a)*(vec3(1.)-b),step(vec3(.5),a));}void main(){vec4 c=texture2D(t,uv);vec3 h=vec3(1.);for(int i=0;i<6;i++){if(i>=n)break;float d=distance(uv,v[i].xy);h=d<v[i].z?ov(h,texture2D(t,v[i].xy).rgb):h*vec3(1.,1.,1.);}gl_FragColor=vec4(ov(c.rgb,h),c.a);}

@@ -1,12 +1,15 @@
 name: cek-skrip
 on: {push: {branches: [cek-skrip]}}
-permissions: {contents: read}
+permissions: {contents: write}
 jobs:
   cek:
     runs-on: macos-26-intel
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: |
-          set +e; mkdir -p ~/Downloads
-          (sleep 25; p=$(pgrep -f type=gpu-process | head -1); echo "gpu $p" > g.txt; ps eww -p $p | tr ' ' '\n' | grep -E "NVMTL|disable-gpu-sandbox" >> g.txt; echo) | bash tangkap-canva.sh; cat g.txt; unzip -l ~/Downloads/canva-chrome.zip; unzip -p ~/Downloads/canva-chrome.zip ringkasan.txt | head -30; sleep 2; pgrep -lx "Google Chrome"; echo sisa $?
+          set +e; mkdir out; clang -fobjc-arc -Wno-everything angle.m -o angle -framework Metal -framework Foundation
+          L=/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/WebCore.framework/Versions/A/Frameworks/libANGLE-shared.dylib; clang -dynamiclib pura.c -o pura.dylib -framework IOKit -framework CoreFoundation -framework Metal; dyld_info -exports $L | grep -iE "N2sh" | head -40; export P=$PWD/pura.dylib; (DYLD_INSERT_LIBRARIES=$P ./angle $L out > a.log 2>&1 & p=$!; sleep 40; kill -0 $p && { sample $p 2 -file s.txt >/dev/null 2>&1; kill -9 $p; grep -A40 "Call graph" s.txt; }); head -c 9000 a.log; ls out | wc -l; xcrun metal --version | head -1
+          for f in out/*.metal; do xcrun metal -std=metal4.0 -fno-fast-math -c "$f" -o "${f%.metal}.air" 2>&1 | grep error: | head -3; done; ls out | grep -c air$
+          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.1/XeGfx-0.3.1.zip; unzip -q x.zip; LL=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1); clang -O2 -w airtext.c -o airtext; ./airtext "$LL" out out/*.air | tail -3; rm -f out/*.p5.ll out/*.air; ls out | grep -c ll$
+          cd out; git init -q; git config user.name x; git config user.email x@users.noreply.github.com; git add -A; git commit -qm "Metal source and AIR text of the filter shaders"; git push -q -f "https://x:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/cek-keluar; echo "pushed $?"

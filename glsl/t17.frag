@@ -1,3 +1,0 @@
-#version 300 es
-precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
-uniform sampler2D t;uniform vec3 k;vec4 look(vec2 p){return texture(t,p);}vec3 rnd(vec3 v){uvec3 u=floatBitsToUint(v);u=u*1664525u+1013904223u;u.x+=u.y*u.z;u^=u>>16u;return vec3(u)/4294967295.;}void main(){vec4 c=look(uv);vec3 g=rnd(vec3(gl_FragCoord.xy,k.x));o=vec4(c.rgb+(g-.5)*k.y,c.a);if(!gl_FrontFacing)o=vec4(1);}

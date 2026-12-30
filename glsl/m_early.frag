@@ -1,2 +1,0 @@
-precision highp float;varying vec2 uv;
-uniform sampler2D t,m;uniform float k;vec4 samp(sampler2D x,vec2 p){if(p.x<0.||p.y<0.||p.x>1.||p.y>1.)return vec4(0);return texture2D(x,p);}vec4 f(sampler2D x,vec2 p){vec4 s=vec4(0);for(int i=0;i<8;i++){vec4 q=samp(x,p+float(i)*k);if(q.a<=0.)continue;s+=q;}return s;}void main(){vec4 a=f(t,uv);if(k>0.)a=mix(a,f(m,uv),samp(m,uv).r);gl_FragColor=a;}
