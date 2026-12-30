@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: BSD-3-Clause — see LICENSE and NOTICE.
 //
 
+#include "dark_wake.h"
 #include "LatSOFAudioDevice.hpp"
 #include "LatSOFKernelAudio.hpp"
 #include <IOKit/IOLib.h>
@@ -853,6 +854,9 @@ static volatile bool gSleepPressure = false;
 // jackPoll does after gDspParkTicks ticks. Gated except for the read-only use.
 static bool     gDspParked    = false;
 static unsigned gDspParkTicks = 0;
+
+// T14 Gen 4 patch: nothing is built in a dark wake, see dark_wake.h.
+static LatDarkWake gDarkWake = { false, 0 };
 
 // LATITUDE FORK patch-24: capture re-arm across sleep.
 //
@@ -4291,6 +4295,7 @@ IOReturn LatSOFAudioDevice::setPowerStateGated(unsigned long powerStateOrdinal) 
     if (powerStateOrdinal == 0) {
         // Sleep — use the fast path to prevent MMIO hang-on-sleep.
         gSleptOnce = true;            // see the latch comment: real wakes only
+        gDarkWake.slept();            // T14 patch: the next power-up is a dark wake until macOS says full wake
         gWakeReinitPending = false;   // patch-22: cancel any retry round
         publishSleepPressure(true);   // patch-69: belt for sleeps that reach the
                                       // PM pair without (or before) the
@@ -4552,6 +4557,8 @@ IOReturn LatSOFAudioDevice::sPowerInterestHandler(void *target, void *refCon,
         // jackPoll exactly as a real wake does.
         self->publishSleepPressure(false);
         gSleepImminent = false;
+        // T14 patch: kernel clients hear these two only on the way to a full wake (dark_wake.h)
+        if (messageType != kIOMessageSystemWillNotSleep) gDarkWake.fullWake();
     } else if (messageType == kIOPMMessageClamshellStateChange) {
         // arg bitfield: bit 0 (kClamshellStateBit) = clamshell closed.
         // patch-69: gate-free (memory-only, see the block comment); a
@@ -4653,6 +4660,12 @@ void LatSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
     // tail label: a jump from here would cross the scope of locals like
     // engineInUse declared between us and the label — ill-formed.)
     if (gSleepPressure) {
+        if (sender) sender->setTimeoutMS(500);
+        return;
+    }
+
+    // T14 Gen 4 patch: a dark wake leaves the DSP off (dark_wake.h). gWakeReinitPending stays up for the full wake.
+    if (gDarkWake.hold()) {
         if (sender) sender->setTimeoutMS(500);
         return;
     }
@@ -5311,6 +5324,7 @@ IOReturn LatSOFAudioDevice::startCaptureGated() {
         // this cannot start DMA before the hardware is ready — and never
         // at boot, where the latch is only read by the wake path.
         gWasCapturing = true;
+        gDarkWake.fullWake();      // T14 patch: somebody records, so this is no background wake (dark_wake.h)
         // patch-32: the latch alone is not enough when the retry engine has
         // already GIVEN UP — it would wait for a rebuild that is never
         // coming, and the mic stayed dead until the next sleep (field
