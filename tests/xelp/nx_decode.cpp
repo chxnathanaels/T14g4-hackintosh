@@ -27,9 +27,27 @@ int main(int argc, char **argv)
     std::vector<uint32_t> dw;
     std::map<std::string, unsigned long> count;
     unsigned long bad = 0, batches = 0;
+    struct Bo { uint64_t va; uint64_t size; std::map<uint64_t, uint32_t> words; };
+    std::vector<Bo> bos;   /* only in dumps of the driver itself (nx_backend_null) */
+    unsigned long addresses = 0, surfaces = 0;
+    auto find_bo = [&](uint64_t a) -> Bo * {
+        for (Bo &b : bos)
+            if (a >= b.va && a < b.va + b.size)
+                return &b;
+        return nullptr;
+    };
+    auto word = [&](uint64_t a) -> uint32_t {
+        Bo *b = find_bo(a);
+        if (!b)
+            return 0;
+        auto it = b->words.find(a - b->va);
+        return it == b->words.end() ? 0 : it->second;
+    };
     auto finish = [&]() {
         if (name.empty())
             return;
+        uint64_t surface_base = 0;
+        std::map<std::string, uint32_t> bt_ptr, bt_count;
         batches++;
         const bool blt = name.compare(0, 3, "blt") == 0;
         const enum intel_engine_class engine = blt ? INTEL_ENGINE_CLASS_COPY : INTEL_ENGINE_CLASS_RENDER;
@@ -53,6 +71,58 @@ int main(int argc, char **argv)
                 printf("BAD %s STATE_BASE_ADDRESS while in GPGPU mode\n", name.c_str());
                 bad++;
             }
+            if (!bos.empty()) {
+                struct intel_field_iterator it;
+                intel_field_iterator_init(&it, g, &dw[i], 0, false);
+                bool post_sync = strcmp(n, "PIPE_CONTROL") != 0;
+                while (intel_field_iterator_next(&it)) {
+                    if (!strcmp(it.name, "Post Sync Operation") && it.raw_value)
+                        post_sync = true;
+                    if (!strcmp(it.name, "Surface State Base Address"))
+                        surface_base = it.raw_value & ~0xfffull;
+                    if (strstr(it.name, "Binding Table") && strstr(it.name, "Pointer"))
+                        bt_ptr[strrchr(n, 0x5f) + 1] = (uint32_t)it.raw_value;
+                    if (!strcmp(it.name, "Binding Table Entry Count"))
+                        bt_count[n + 8] = (uint32_t)it.raw_value;
+                    if (it.field->type.kind != intel_type::INTEL_TYPE_ADDRESS || !it.raw_value)
+                        continue;
+                    if (!post_sync || !strcmp(it.name, "Scratch Space Base Pointer"))
+                        continue;
+                    addresses++;
+                    if (!find_bo(it.raw_value)) {
+                        printf("BAD %s %s.%s = %llx is in no submitted buffer\n", name.c_str(), n, it.name,
+                               (unsigned long long)it.raw_value);
+                        bad++;
+                    }
+                }
+            }
+            if (!strcmp(n, "3DPRIMITIVE"))
+                for (const char *stage : { "VS", "PS" })
+                    for (uint32_t e = 0; e < bt_count[stage]; e++) {
+                        const uint32_t ss = word(surface_base + bt_ptr[stage] + e * 4);
+                        if (!ss && !(e == 0 && *stage == 'P'))
+                            continue;
+                        uint32_t d[16];
+                        for (int q = 0; q < 16; q++)
+                            d[q] = word(surface_base + ss + q * 4);
+                        const uint32_t type = d[0] >> 29;
+                        const uint64_t base = d[8] | (uint64_t)d[9] << 32;
+                        surfaces++;
+                        if (type == 7)
+                            continue;
+                        const uint64_t rows = (d[2] >> 16 & 0x3fff) + 1, pitch = (d[3] & 0x3ffff) + 1;
+                        const uint32_t tile = d[0] >> 12 & 3;
+                        const Bo *b = find_bo(base);
+                        const uint64_t aligned = tile == 3 ? (rows + 31) & ~31ull : rows;
+                        /* the last row of a linear surface may end before its pitch does */
+                        const uint64_t need = type == 4 ? 1 : aligned * pitch - (tile ? 0 : pitch - 1);
+                        if (!b || base + need > b->va + b->size) {
+                            printf("BAD %s %s surface %u: type %u base %llx rows %llu pitch %llu tile %u outside its buffer\n",
+                                   name.c_str(), stage, e, type, (unsigned long long)base,
+                                   (unsigned long long)rows, (unsigned long long)pitch, tile);
+                            bad++;
+                        }
+                    }
             if (verbose && (only < 0 || only == id)) {
                 printf("%s:\n", n);
                 struct intel_field_iterator it;
@@ -73,6 +143,23 @@ int main(int argc, char **argv)
             if (!name.empty() && name.back() == '\n')
                 name.pop_back();
             dw.clear();
+            bos.clear();
+        } else if (!strncmp(line, "#bo ", 4)) {
+            unsigned long long va = 0, size = 0;
+            sscanf(line + 4, "%llx %llx", &va, &size);
+            bos.push_back({ va, size, {} });
+        } else if (line[0] == '@' && !bos.empty()) {
+            char *p = line + 1, *end = NULL;
+            uint64_t at = strtoull(p, &end, 16);
+            for (p = end; bos.back().words.size() < 4000000;) {
+                const unsigned long v = strtoul(p, &end, 16);
+                if (end == p)
+                    break;
+                if (v)
+                    bos.back().words[at] = (uint32_t)v;
+                at += 4;
+                p = end;
+            }
         } else if (line[0] != '@' && strncmp(line, "bt", 2)) {
             char *p = line;
             char *end = NULL;
@@ -89,6 +176,6 @@ int main(int argc, char **argv)
     if (!verbose)
         for (auto &c : count)
             printf("%8lu %s\n", c.second, c.first.c_str());
-    printf("batches=%lu bad=%lu\n", batches, bad);
+    printf("batches=%lu addresses=%lu surfaces=%lu bad=%lu\n", batches, addresses, surfaces, bad);
     return bad ? 1 : 0;
 }

@@ -49,10 +49,20 @@ jobs:
           set +e; cd /tmp/t; rm -f dump.txt
           NX_NULL_DUMP=/tmp/t/dump.txt NX_LOG=info NX_NO_SHADER_CACHE=1 NX_TEST_SERVICE=IOAccelerator NX_TEST_PLUGIN=/tmp/null/metal/NXMTLDriver ./uji $GITHUB_WORKSPACE/out/suite.metallib /tmp/t/null.txt quick 2>&1 | grep -v "submit:\|  bo\[" | tail -60; echo "rc ${PIPESTATUS[0]}"
           ls -la dump.txt; xz -9 -k dump.txt; ls -la dump.txt.xz; cp dump.txt.xz $GITHUB_WORKSPACE/out/
-          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | tail -3; for f in ~/Library/Logs/DiagnosticReports/uji*; do [ -f "$f" ] && head -c 6000 "$f"; done
+          for f in ~/Library/Logs/DiagnosticReports/uji*; do [ -f "$f" ] && head -c 6000 "$f"; done; true
+      - name: package for the laptop
+        run: |
+          set -e; P=/tmp/p/AccelXE-uji; mkdir -p $P /tmp/pn; cp /tmp/real/metal/NXMTLDriver /tmp/t/uji out/suite.metallib tests/xelp/paket/uji-accelxe.sh LICENSE $P/
+          codesign -f -s - $P/uji; codesign --verify --strict $P/uji; codesign --verify --strict $P/NXMTLDriver
+          (cd $P; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS; cat SHA256SUMS)
+          (cd /tmp/p; ditto -c -k --norsrc --keepParent AccelXE-uji AccelXE-uji.zip; ls -la AccelXE-uji.zip); cp /tmp/p/AccelXE-uji.zip out/
+          echo "== the package as downloaded, with the driver that has no GPU"
+          ditto -x -k /tmp/p/AccelXE-uji.zip /tmp/pn; cd /tmp/pn/AccelXE-uji; bash uji-accelxe.sh && echo ran || echo "stopped (no XeGfx here)"; bash uji-accelxe.sh salah || true
+          cp /tmp/null/metal/NXMTLDriver .; bash uji-accelxe.sh quick && echo ran || echo "stopped (changed file)"
+          shasum -a 256 $(ls | grep -v SHA256SUMS) > SHA256SUMS; NX_TEST_SERVICE=IOAccelerator bash uji-accelxe.sh quick | tail -5; tail -25 ~/Downloads/accelxe-quick.txt | cut -c1-200; pgrep uji || echo "nothing left running"
       - name: Apple's own shaders for this chip
         run: |
-          set +e; C=/tmp/real/metal/obj; R=$PWD
+          set +e
           bash tests/xelp/build-cover.sh /tmp/t/nx_cover
           find /System/Library /usr/lib /Library -name "*.metallib" 2>/dev/null > /tmp/t/libs.txt; wc -l < /tmp/t/libs.txt
           for g in QuartzCore CoreImage RenderBox SkyLight MetalPerformanceShaders.framework WebKit WebCore CoreUI VectorKit SceneKit; do
