@@ -9,7 +9,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           set +e; mkdir out; clang -fobjc-arc -Wno-everything angle.m -o angle -framework Metal -framework Foundation
-          mkdir /tmp/el; (cd /tmp/el; npm init -y >/dev/null; npm i electron@33 2>&1 | tail -1; node node_modules/electron/install.js 2>&1 | tail -2); find /tmp/el /Applications -name "libGLESv2.dylib" 2>/dev/null | head; L=/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/libANGLE-shared.dylib; ./angle $L out || { E=$(find /tmp/el -name libGLESv2.dylib | head -1); ./angle "$E" out; }; ls out | wc -l; xcrun metal --version | head -1
+          mkdir /tmp/el; (cd /tmp/el; npm init -y >/dev/null; npm i electron@33 2>&1 | tail -1; node node_modules/electron/install.js 2>&1 | tail -2); find /tmp/el /Applications -name "libGLESv2.dylib" 2>/dev/null | head; for x in WebCore WebKit; do dyld_info -linked_dylibs /System/Library/PrivateFrameworks/$x.framework/Versions/A/$x 2>&1 | grep -iE "angle|gpu"; dyld_info -linked_dylibs /System/Library/Frameworks/$x.framework/Versions/A/$x 2>&1 | grep -iE "angle|WebCore|gpu"; done; dyld_info -all_dyld_cache -platform 2>/dev/null | grep -iE "angle|webgpu|webcore" | head; L=/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/libANGLE-shared.dylib; ./angle $L out || { E=$(find /tmp/el -name libGLESv2.dylib | head -1); ./angle "$E" out; }; ls out | wc -l; xcrun metal --version | head -1
           for f in out/*.metal; do xcrun metal -std=metal3.0 -c "$f" -o "${f%.metal}.air" 2>&1 | grep error: | head -3; done; ls out | grep -c air$
       - uses: actions/upload-artifact@v4
         with: {name: angle, path: out}
