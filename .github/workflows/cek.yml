@@ -1,0 +1,12 @@
+name: cek-skrip
+on: {push: {branches: [cek-skrip]}}
+permissions: {contents: read}
+jobs:
+  cek:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p ~/Downloads ~/Library/Caches/nvmtl-tes/ab; echo x > ~/Library/Caches/nvmtl-tes/ab/satu
+          for s in cek-*.sh; do echo "== $s"; time sudo bash $s; done; for f in ~/Downloads/*.txt; do echo "=== $f"; ls -la "$f"; head -120 "$f" | cut -c1-200; done
