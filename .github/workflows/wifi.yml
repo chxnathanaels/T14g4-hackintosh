@@ -18,7 +18,7 @@ jobs:
           xcodebuild -version | head -1; cd $RUNNER_TEMP
           for d in old new; do (cd $d; B=$PWD/build/tahoe; xcodebuild -project itlwm.xcodeproj -target AirportItlwm-Tahoe -configuration Release ARCHS=x86_64 MODULE_VERSION=2.0.0 SYMROOT=$B/products OBJROOT=$B/intermediates SHARED_PRECOMPS_DIR=$B/precompiled CLANG_MODULE_CACHE_PATH=$B/module-cache CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > ../$d.log 2>&1) || { grep -E " error: |\*\* BUILD|^(The following|\t)" $d.log | sort -u | head -30; exit 1; }; grep "ItlIwxBye.*warning:" $d.log | sort -u | head; ls -la $d/build/tahoe/products/Release/Tahoe/AirportItlwm.kext/Contents/MacOS; done
       - name: the author's own tests
-        run: cd $RUNNER_TEMP/new && python3 -B tools/validate_release.py $RUNNER_TEMP/val 2>&1 | tail -20
+        run: set -o pipefail; cd $RUNNER_TEMP/new && python3 -B tools/validate_release.py $RUNNER_TEMP/val 2>&1 | tail -20
       - name: compare, link, inject
         run: bash wifi/check.sh
       - name: the package

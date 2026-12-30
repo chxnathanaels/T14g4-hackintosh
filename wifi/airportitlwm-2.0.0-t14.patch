@@ -37,7 +37,7 @@ index 80ac9c7..5d882ed 100644
      
      virtual ItlDriverInfo *getDriverInfo() = 0;
 diff --git a/itlwm/hal_iwx/ItlIwx.cpp b/itlwm/hal_iwx/ItlIwx.cpp
-index 3f8ea24..c829512 100644
+index 3f8ea24..d215741 100644
 --- a/itlwm/hal_iwx/ItlIwx.cpp
 +++ b/itlwm/hal_iwx/ItlIwx.cpp
 @@ -2309,6 +2309,8 @@ void ItlIwx::alive2FTerminal(IOPCIDevice *provider, bool attached)
@@ -88,14 +88,14 @@ index 3f8ea24..c829512 100644
          boot5ConventionalStop(); // lifecycle gate; original Dexter observes IFF_RUNNING
          ++fPc1ResetEpoch;fPc1TerminalEpoch=0;
          __atomic_store_n(&fPc1Suspended,1U,__ATOMIC_RELEASE);
-@@ -13862,6 +13869,7 @@ iwx_stop(struct _ifnet *ifp, unsigned origin2J)
-         }
-         return;
-     }
-+    if (origin2J == 5) t14LeaveNetwork(&com); // T14: turned off, or on the way to sleep by airportd's own request
-     drain2MPause();
-     const bool stopped2J = tx2IStop(0x100U + origin2J);
-     flow2J(4, origin2J, com.sc_generation, com.sc_ic.ic_if.if_flags, com.sc_flags);
+@@ -17009,6 +17016,7 @@ iwx_activate(struct iwx_softc *sc, int act)
+             // Fence/cancel that activation as well, through the EXISTING stop:
+             // command epoch, STOP_MASTER proof, quarantine and generation.
+             // Never release mappings merely because RUNNING was not reached.
++            t14LeaveNetwork(sc); // T14: turned off, or on the way to sleep by airportd's own request
+             iwx_stop(ifp, 5);
+             break;
+         case DVACT_RESUME:
 diff --git a/itlwm/hal_iwx/ItlIwx.hpp b/itlwm/hal_iwx/ItlIwx.hpp
 index 4cfe363..efd9656 100644
 --- a/itlwm/hal_iwx/ItlIwx.hpp
