@@ -1,0 +1,48 @@
+name: build-nativexe-t14
+on:
+  push:
+    branches: [nativexe-t14]
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      MESA_SRC: /Users/runner/nx-deps/mesa-26.2.5
+      MESA_BUILD: /Users/runner/nx-deps/mesa-build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: mesa
+        with: {path: /Users/runner/nx-deps, key: "mesa-26.2.5-x64-v1-${{ hashFiles('native/metal/build-mesa-macos.sh') }}"}
+      - name: tools
+        run: |
+          sw_vers; xcodebuild -version; python3 --version
+          python3 -m pip install --break-system-packages -q 'meson>=1.4' mako packaging pyyaml ninja || pip3 install -q 'meson>=1.4' mako packaging pyyaml ninja
+          brew list bison >/dev/null 2>&1 || brew install -q bison; echo "$(brew --prefix bison)/bin" >> $GITHUB_PATH
+      - name: Mesa libraries
+        if: steps.mesa.outputs.cache-hit != 'true'
+        run: |
+          set -e; mkdir -p ~/nx-deps; git clone -q --depth 1 --branch mesa-26.2.5 https://github.com/chaotic-cx/mesa-mirror $MESA_SRC
+          test "$(git -C $MESA_SRC rev-parse HEAD)" = ddaf85e353442d9d7f192fdcf1823e652e3f2ee3
+          bash native/metal/build-mesa-macos.sh 2>&1 | tail -15; rm -rf $MESA_SRC/.git
+      - name: driver
+        run: |
+          set -e
+          NX_GEN=120 NX_OUT=/tmp/real bash native/metal/build.sh
+          NX_GEN=120 NX_BACKEND=null NX_OUT=/tmp/null bash native/metal/build.sh
+          file /tmp/real/metal/NXMTLDriver; ls -la /tmp/real/metal/NXMTLDriver; otool -L /tmp/real/metal/NXMTLDriver
+      - name: shaders
+        run: |
+          set +e; xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain; xcrun metal --version; }
+          mkdir -p out; xcrun metal -std=metal3.2 -O2 -o out/suite.metallib tests/xelp/suite.metal; ls -la out
+      - name: what this Mac offers for Metal
+        run: |
+          ioreg -rc IOAccelerator -d 1 | grep -E "^\+-o|MetalPluginName|IOClass" | head; system_profiler SPDisplaysDataType | head -20
+      - name: hand over
+        if: always()
+        run: |
+          git config user.name build; git config user.email build@users.noreply.github.com
+          git add -f out/suite.metallib && git commit -q -m "Build test shaders [skip ci]" && git push -q || true
