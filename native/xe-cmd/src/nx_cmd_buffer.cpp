@@ -56,6 +56,7 @@ extern "C" void nx_cmd_reset(nx_cmd_buf *c)
         c->len = 0;
         c->track.post_sync_addr = 0;
         c->track.urb_valid = 0;
+        c->track.rt_valid = 0;
         c->track.saved_packets = 0;
         nx_cmd_shadow_reset(c);
     }

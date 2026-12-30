@@ -42,6 +42,8 @@ typedef struct nx_cmd_track {
     uint8_t dyn_copy[5][64];
     uint32_t dyn_off[5];
     uint32_t dyn_valid;
+    uint32_t rt_state[2][16];   /* color target surface states of the previous draw */
+    uint32_t rt_valid;
     uint32_t saved_packets;
     uint32_t send_all;          /* NX_SEND_ALL=1: leave nothing out (to find out whether leaving out is at fault) */
 } nx_cmd_track;

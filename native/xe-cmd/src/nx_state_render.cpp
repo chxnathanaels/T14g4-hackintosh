@@ -1404,6 +1404,27 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         if (ret) return ret;
     }
 
+    if (kXeLp) {
+        /* The render cache knows a color target only by its binding table index.  PRM, PIPE_CONTROL:
+         * when that index points to a different surface, flush the render cache and stall at the
+         * scoreboard first; otherwise pixels still in flight land in the new target. */
+        uint32_t now[2][16] = {};
+        memcpy(now[0], state + kOffSurface, 64);
+        if (rt_count == 2)
+            memcpy(now[1], state + kOffSurface1, 64);
+        else
+            memcpy(now[1], track->rt_state[1], 64); /* not written by this draw */
+        if (track->rt_valid && memcmp(now, track->rt_state, sizeof(now)) != 0) {
+            struct GENX(PIPE_CONTROL) pc = { GENX(PIPE_CONTROL_header) };
+            pc.RenderTargetCacheFlushEnable = true;
+            pc.StallAtPixelScoreboard = true;
+            ret = nx_pack_emit(c, GENX(PIPE_CONTROL_length), pc, GENX(PIPE_CONTROL_pack));
+            if (ret) return ret;
+        }
+        memcpy(track->rt_state, now, sizeof(now));
+        track->rt_valid = 1;
+    }
+
     if (kXeLp && (!skip_sba || !skip_ps))
         nx_cmd_shadow_reset(c); /* the offsets below get a new meaning */
 

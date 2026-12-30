@@ -56,7 +56,8 @@ int main(int argc, char **argv)
         /* Packets the hardware only accepts as a group, seen since the last primitive. */
         unsigned urb = 0, elements = 0, inst = 0, sgvs = 0, ptrs = 3, urb_size = 0, sbe_need = 0;
         uint32_t sgv_el = 0;
-        bool el_seen = false;
+        bool el_seen = false, rt_seen = false, rt_flushed = false;
+        uint32_t last_rt[16] = {};
         auto rule = [&](bool ok, size_t at, const char *what) {
             if (!ok) { printf("BAD %s dw[%zu]: %s\n", name.c_str(), at, what); bad++; }
         };
@@ -144,6 +145,14 @@ int main(int argc, char **argv)
                     rule(ptrs == 3, i, "constants without binding table pointers");
                     urb = 0; el_seen = false; ptrs = 3;
                 }
+            }
+            if (!strcmp(n, "PIPE_CONTROL") && (dw[i + 1] >> 12 & 1)) rt_flushed = true;
+            if (!strcmp(n, "3DPRIMITIVE") && !bos.empty()) {
+                uint32_t rt[16];
+                const uint32_t ss = word(surface_base + bt_ptr["PS"]);
+                for (int q = 0; q < 16; q++) rt[q] = word(surface_base + ss + q * 4);
+                rule(!rt_seen || rt_flushed || !memcmp(rt, last_rt, 64), i, "another color target without a render cache flush");
+                memcpy(last_rt, rt, 64); rt_seen = true; rt_flushed = false;
             }
             if (!strcmp(n, "3DPRIMITIVE"))
                 for (const char *stage : { "VS", "PS" })
