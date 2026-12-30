@@ -6,12 +6,13 @@ O="$HOME/Downloads/xegfx-baca.txt"; [ "$(id -u)" != 0 ] || { echo "Jalankan tanp
 Z=$(ls -t "$HOME"/Downloads/XeGfx-T14*.zip 2>/dev/null | head -1); [ -n "$Z" ] || { echo "BERHENTI: XeGfx-T14.zip tidak ada di Downloads."; exit 1; }
 W=$(mktemp -d /tmp/xegfx-baru.XXXXXX); ditto -x -k "$Z" "$W" || { echo "BERHENTI: zip-nya rusak, unduh ulang."; exit 1; }; xattr -cr "$W"
 A="$W/XeGfx T14.app/Contents/Resources/xe"
-[ -x "$A/rows" ] || { echo "BERHENTI: ini XeGfx-T14.zip yang lama. Unduh yang baru dulu."; exit 1; }
+[ -x "$A/check" ] || { echo "BERHENTI: ini XeGfx-T14.zip yang lama. Unduh yang baru dulu."; exit 1; }
 (cd "$A" && shasum -a 256 -c SHA256SUMS --quiet >/dev/null 2>&1) || { echo "BERHENTI: isi zip tidak utuh, unduh ulang."; exit 1; }
 { date; sw_vers -productVersion; pmset -g batt | head -1; } > "$O"
 echo "== driver sekarang" | tee -a "$O"; "$A/rows" - "$O"; R1=$?
 echo | tee -a "$O"; echo "== driver baru" | tee -a "$O"; "$A/rows" "$A/pkg/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe" "$O"; R2=$?
 echo "keluar: $R1 $R2" >> "$O"; echo
+if [ $R2 = 0 ]; then echo "== shader seperti punya Canva" | tee -a "$O"; for f in "$A"/webgl_*.ll; do n=$(basename "$f" .ll); if "$A/check" "$A/pkg/nvmtl-xe/libnvmtl_translate.dylib" "$f" >> "$O" 2>&1; then echo "$n: driver baru bisa" | tee -a "$O"; else echo "$n: driver baru GAGAL" | tee -a "$O"; R2=3; fi; done; echo; fi
 if [ $R2 != 0 ]; then echo "BERHENTI: driver baru tidak lolos tes, jadi tidak ada yang dipasang."; echo "Kirim file ini: $O"; exit 1; fi
 echo "Driver baru lolos tes."; [ "$1" != tes ] || { echo "Kirim file ini: $O"; exit 0; }
 G=/Library/GPUBundles/nvmtl-xe; [ ! -f $G/xe-live.sebelum ] || cp $G/xe-live.sebelum "$W/xe-live.sebelum"

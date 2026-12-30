@@ -4,8 +4,15 @@ permissions: {contents: read}
 jobs:
   cek:
     runs-on: macos-26-intel
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 1}
       - run: |
-          set +e; mkdir -p ~/Downloads; logger "NullMoth: tes REFUSED"; sleep 1; time sudo bash cek-hang.sh; wc -c ~/Downloads/hang.txt; cut -c1-160 ~/Downloads/hang.txt | grep -A6 "^log\|^==" | head -70; time sudo bash cek-hang.sh $(date +%H:%M); head -1 ~/Downloads/hang.txt; ls -l ~/Downloads/hang.txt
+          set +e; mkdir -p ~/Downloads; git fetch -q --depth 1 origin xegfx-031-out; git show FETCH_HEAD:send/XeGfx-T14.zip > ~/Downloads/XeGfx-T14.zip
+          echo "--- real zip, test only"; bash pasang-xegfx.sh tes; echo "exit $?"; tail -12 ~/Downloads/xegfx-baca.txt
+          # the plugin has no GPU here, so the reader's answer is set by hand to reach the shader step and the install step
+          mkdir t; ditto -x -k ~/Downloads/XeGfx-T14.zip t; A="t/XeGfx T14.app/Contents/Resources/xe"; printf '#!/bin/bash\necho rows ok | tee -a "$2"\n' > "$A/rows"; printf '#!/bin/bash\necho "x.sh $*"; echo "Installed."\n' > "$A/x.sh"; chmod +x "$A/rows" "$A/x.sh"
+          sums() { (cd "$A"; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS); }; z() { sums; (cd t; ditto -c -k --keepParent "XeGfx T14.app" ~/Downloads/XeGfx-T14.zip); }
+          z; echo "--- shaders ok"; bash pasang-xegfx.sh; echo "exit $?"
+          echo "define broken" > "$A/webgl_texel_fetch_helper.ll"; z; echo "--- one shader fails"; bash pasang-xegfx.sh; echo "exit $?"
