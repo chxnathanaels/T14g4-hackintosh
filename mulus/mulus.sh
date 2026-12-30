@@ -1,10 +1,10 @@
 #!/bin/bash
 # ThinkPad T14 Gen 4: sleep yang lebih irit, start yang bersih, dan satu tes untuk semuanya.
 #   sudo bash mulus.sh pasang   driver Wi-Fi yang baru dan boot-args yang dirapikan, di EFI. Restart sesudahnya
-#   sudo bash mulus.sh tes      sesudah restart: animasi, sleep, layar diam. Sekitar 15 menit, tidak memasang apa pun
+#   sudo bash mulus.sh tes      sesudah restart: layar penuh dan sleep. Sekitar 6 menit, tidak memasang apa pun
 #   sudo bash mulus.sh balik    kembali seperti sebelum "pasang". Restart sesudahnya
 set -u; export LC_ALL=C COPYFILE_DISABLE=1 PATH=${T_BIN:+$T_BIN:}/usr/bin:/bin:/usr/sbin:/sbin
-A=$(cd "$(dirname "$0")" && pwd); HIS=ab8688febf2ccc78      # AirportItlwm-Tahoe 2.0.0, as released
+A=$(cd "$(dirname "$0")" && pwd); LALU=4fba3bf7a39e8e2a HIS=ab8688febf2ccc78      # AirportItlwm-Tahoe 2.0.0, as released
 W=EFI/OC/Kexts/AirportItlwm.kext/Contents/MacOS; C=EFI/OC/config.plist; B=EFI/OC/config-sebelum-mulus.plist; MINE= M=
 NV=7C436110-AB2A-4BBB-A880-FE41995C9F82; PB=/usr/libexec/PlistBuddy
 stop() { echo "BERHENTI: $*"; exit 1; }
@@ -40,7 +40,7 @@ ctroff() { local i=0 b; while b=$($PB -c "Print :Kernel:Add:$i:BundlePath" "$1" 
 pasang() {
   local s new old a out= ctr=; efi; [ ! -e "$M/EFI/OC/vault.plist" ] || stop "EFI ini dikunci dengan vault. Tidak ada yang diubah."
   new=$(sum "$A/AirportItlwm") s=$(sum "$M/$W/AirportItlwm")
-  [ "$s" = "$new" ] || [ "$s" = $HIS ] || stop "driver Wi-Fi di EFI-mu bukan yang kukenal ($s). Tidak ada yang diubah."
+  [ "$s" = "$new" ] || [ "$s" = $HIS ] || { [ "$s" = $LALU ] && [ "$(sum "$M/$W/AirportItlwm.old")" = $HIS ]; } || stop "driver Wi-Fi di EFI-mu bukan yang kukenal ($s). Tidak ada yang diubah."
   # the config, on a copy
   cp "$M/$C" "$T/new.plist" && old=$(args "$T/new.plist") && [ -n "$old" ] || stop "boot-args tidak terbaca. Tidak ada yang diubah."
   ! ctroff "$T/new.plist" || ctr=1
@@ -53,7 +53,7 @@ pasang() {
   if [ "$s" != "$new" ]; then
     [ "$(df -k "$M" | awk 'END { print $4 }')" -gt 20000 ] || stop "EFI-nya penuh. Tidak ada yang diubah."
     cat "$A/AirportItlwm" >"$M/$W/AirportItlwm.tmp" && sync && [ "$(sum "$M/$W/AirportItlwm.tmp")" = "$new" ] || { rm -f "${M:?}/${W:?}/AirportItlwm.tmp"; stop "driver-nya tidak bisa ditulis. Tidak ada yang diubah."; }
-    mv -f "$M/$W/AirportItlwm" "$M/$W/AirportItlwm.old" && mv -f "$M/$W/AirportItlwm.tmp" "$M/$W/AirportItlwm" && sync
+    [ "$s" = $LALU ] || mv -f "$M/$W/AirportItlwm" "$M/$W/AirportItlwm.old"; mv -f "$M/$W/AirportItlwm.tmp" "$M/$W/AirportItlwm" && sync
     [ "$(sum "$M/$W/AirportItlwm")" = "$new" ] && [ "$(sum "$M/$W/AirportItlwm.old")" = $HIS ] || { mv -f "$M/$W/AirportItlwm.old" "$M/$W/AirportItlwm"; sync; stop "gagal, driver lama sudah kembali."; }
   fi
   if [ "$out" != "$old" ]; then
@@ -73,7 +73,7 @@ balik() {
 reg() { ioreg -rd1 -c S0ixStandby -w0; }
 num() { echo "$1" | sed -n "s/.*\"$2\" = \([0-9]*\).*/\1/p" | head -1; }
 tes() {
-  local U=${SUDO_USER:-} H IF G HC0 N=0 us1 busy y n1 n2
+  local U=${SUDO_USER:-} H IF G HC0 N=0 n1 n2
   [ -n "$U" ] && [ "$U" != root ] || stop "jalankan dari akunmu sendiri dengan sudo"
   [ -n "$(get debug.itlwm_bye)" ] || stop "driver Wi-Fi yang baru belum jalan. Pasang dulu, lalu restart."
   sysctl -n kern.bootargs | grep -q -- -s0ixpmcdump && [ -n "$(num "$(reg)" "Sleep count")" ] || stop "pencatat sleep belum jalan (T14-Tidur)."
@@ -89,18 +89,12 @@ tes() {
   trap 'back; clean' EXIT; trap 'echo; echo "Dihentikan. Semua setelan sudah kembali."; exit 1' INT TERM HUP
   { date; echo "macOS $(sw_vers -productVersion) | xegfx $(cat "$X/XeGfx-G15/t14/build" 2>/dev/null) loose=$(get debug.xegfx_vm_loose) | wifi $(get debug.itlwm_bye) | hc $HC0 | xe-live $LIVE | $(pmset -g batt | tail -1)"; echo "args: $(get kern.bootargs)"; echo "paling sibuk:"; ps -Ao pcpu=,comm= -r 2>/dev/null | head -4; } >"$O"
 
-  echo; echo "BAGIAN 1 dari 3: animasi, sekitar 2 menit. Jangan sentuh laptopnya."
-  if [ "$(as "$A/gerak" motion 2>/dev/null)" = on ]; then
-    n1=1981833728 n2=65306625; [ "$LIVE" = none ] || { n1=${LIVE%% *}; n2=${LIVE#* }; }; case "$n1$n2" in *[!0-9]*) stop "saklar XeGfx tidak kukenal: $LIVE";; esac
-    caffeinate -dis -t 400 & CAF=$!; { echo; echo "== animasi"; } >>"$O"
-    anim() { live "$2"; mode "$3"; sleep "${T_SET:-3}"; powermetrics -n 1 -i 24000 --samplers cpu_power,tasks >"$T/p" 2>/dev/null & local q=$!; as "$A/gerak" "$1" >>"$O" 2>&1; wait $q
-      awk -v n="$1" '/^WindowServer / { w = $0 } /package power/ { p = $0; sub(/.*: */, "", p) } /^System Average frequency/ { f = $0 } END { print "daya " n ": " p " | " f " | " w }' "$T/p" >>"$O"; }
-    anim sekarang "$n1 $((n2 & ~268435456))" "$HC0"; anim tanpa-tunggu "$n1 $((n2 | 268435456))" "$HC0"; [ -z "$HC0" ] || anim mode-2 "$n1 $((n2 & ~268435456))" 2; anim ulang "$n1 $((n2 & ~268435456))" "$HC0"
-    live "$LIVE"; mode "$HC0"; kill "$CAF" 2>/dev/null; wait "$CAF" 2>/dev/null; CAF=
-    awk '/ gambar / { k = $1; for (i = 1; i <= NF; i++) { if ($i == ">25") a[k] += $(i + 2); if ($i == ">50") b[k] += $(i + 2); if ($i == "terpanjang" && $(i + 1) > c[k]) c[k] = $(i + 1) } if (!(k in s)) o[++n] = k; s[k] = 1 } END { for (i = 1; i <= n; i++) printf "  %-14s jeda >25 ms: %d kali, >50 ms: %d kali, terpanjang %d ms\n", o[i], a[o[i]], b[o[i]], c[o[i]] }' "$O" >"$T/a"; cat "$T/a"; cat "$T/a" >>"$O"
-  else echo "  dilewati: Reduce Motion masih nyala."; echo "animasi: reduce motion nyala" >>"$O"; fi
+  echo; echo "BAGIAN 1 dari 2: layar penuh, sekitar 30 detik. Jangan sentuh laptopnya."
+  n1=1981833728 n2=65306625; [ "$LIVE" = none ] || { n1=${LIVE%% *}; n2=${LIVE#* }; }; case "$n1$n2" in *[!0-9]*) stop "saklar XeGfx tidak kukenal: $LIVE";; esac
+  { echo; echo "== layar penuh"; } >>"$O"; live "$((n1 | 4194304)) $n2"; sleep "${T_SET:-3}"; as "$A/gerak" penuh >>"$O" 2>&1
+  log show --last 30s --style compact --predicate "processID == $(pgrep -x WindowServer | head -1) AND eventMessage CONTAINS \"NVMTL: prof\"" 2>/dev/null | sed -n 's/^.*NVMTL: prof/prof/p' >>"$O"; live "$LIVE"; echo "  selesai"
 
-  echo; echo "BAGIAN 2 dari 3: sleep, sekitar 9 menit. Laptop tidur dan bangun sendiri 4 kali. Biarkan terbuka, tidak perlu login."
+  echo; echo "BAGIAN 2 dari 2: sleep, sekitar 5 menit. Laptop tidur dan bangun sendiri 2 atau 3 kali. Biarkan terbuka, tidak perlu login."
   echo "Kalau layar tetap gelap lebih dari 3 menit, tekan satu tombol keyboard."; { echo; echo "== sleep"; } >>"$O"
   waitlink() { local i; for i in $(seq 1 "${T_JOIN:-90}"); do [ "$(link)" != active ] || { sleep "${T_CALM:-15}"; return 0; }; sleep "${T_TICK:-1}"; done; echo "  Wi-Fi tidak tersambung lagi." | tee -a "$O"; }
   US=0
@@ -112,21 +106,8 @@ tes() {
     { echo "cara $1: sleeps=$((n - n0)) dalam=$((US / 1000000)) dtk"; echo "  wifi: $(get debug.itlwm_bye_log)"; echo "$r" | grep -E '"(Last SLP_S0 blockers at halt|Last LPM substates|Last wake source|Wi-Fi PCI power state)"' | cut -c1-600; } >>"$O"
     if [ "${n:-0}" -le "$n0" ]; then echo "     laptopnya tidak jadi tidur"; elif [ "$US" -gt 1000000 ]; then echo "     cara $1: DALAM, $((US / 1000000)) detik"; else echo "     cara $1: belum dalam"; fi
   }
-  tidur 7; us1=$US; if [ "$us1" -gt 1000000 ]; then tidur 0; tidur 7; tidur 1; else tidur 3; tidur 1; tidur 0; fi
-  sysctl debug.itlwm_bye=7 >/dev/null; waitlink; echo "  Wi-Fi sesudah tidur: $(link)" | tee -a "$O"; pmset -g log | grep -E "Entering Sleep|Wake from|DarkWake" | tail -14 | cut -c1-180 >>"$O"
-
-  echo; echo "BAGIAN 3 dari 3: layar diam, sekitar 3 menit. Jangan disentuh. Layarnya sempat HITAM sekitar 1 menit, itu bagian dari tes."
-  { echo; echo "== layar diam"; } >>"$O"; sleep "${T_CALM:-15}"
-  busy=$(top -l 2 -n 3 -o cpu -stats cpu,command 2>/dev/null | tail -3 | awk '$1 > 70 { print; exit }')
-  if [ -n "$busy" ]; then echo "  dilewati: ada proses yang sibuk ($busy)." | tee -a "$O"
-  else
-    bash "$A/cek-hemat.sh" >"$T/h" 2>&1; cat "$H/Desktop/cek-hemat.txt" >>"$O" 2>/dev/null; tail -4 "$T/h" >>"$O"; grep -E "^[1-7] " "$T/h" | sed 's/^/  /'
-    if [ -s "$X/XeGfx-G15/t14/hemat" ]; then
-      echo "  Ada setelan yang lebih irit. Laptop tidur sekali lagi, 30 detik, untuk memastikan layarnya aman."
-      tidur 7 30; sleep "${T_SET:-3}"; y=; read -r -p "  Layarnya normal sesudah bangun? Ketik y lalu Enter, atau n kalau tidak: " y <"${T_TTY:-/dev/tty}" || y=
-      case "$y" in y|Y) bash "$A/cek-hemat.sh" simpan 2>&1 | head -1 | tee -a "$O";; *) bash "$A/cek-hemat.sh" balik >>"$O" 2>&1; echo "  Setelan lama dipakai lagi.";; esac
-    else echo "  Tidak ada yang jelas lebih irit, setelannya tetap." | tee -a "$O"; fi
-  fi
+  tidur 7; if [ "$US" -gt 1000000 ]; then tidur 0; tidur 7; else tidur 3; fi
+  sysctl debug.itlwm_bye=7 >/dev/null; waitlink; echo "  Wi-Fi sesudah tidur: $(link)" | tee -a "$O"; echo "log: $(get debug.itlwm_bye_log)" >>"$O"; pmset -g log | grep -E "Entering Sleep|Wake from|DarkWake" | tail -8 | cut -c1-180 >>"$O"
   back; echo; echo "SELESAI. Kirim mulus.txt dari Desktop."
 }
 case "${1:-}" in pasang) pasang;; tes) tes;; balik) balik;; *) stop "pilihannya: pasang, tes, atau balik";; esac

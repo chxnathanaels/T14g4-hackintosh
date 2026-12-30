@@ -37,7 +37,7 @@ index 80ac9c7..5d882ed 100644
      
      virtual ItlDriverInfo *getDriverInfo() = 0;
 diff --git a/itlwm/hal_iwx/ItlIwx.cpp b/itlwm/hal_iwx/ItlIwx.cpp
-index 3f8ea24..04c2720 100644
+index 3f8ea24..c829512 100644
 --- a/itlwm/hal_iwx/ItlIwx.cpp
 +++ b/itlwm/hal_iwx/ItlIwx.cpp
 @@ -2309,6 +2309,8 @@ void ItlIwx::alive2FTerminal(IOPCIDevice *provider, bool attached)
@@ -88,8 +88,16 @@ index 3f8ea24..04c2720 100644
          boot5ConventionalStop(); // lifecycle gate; original Dexter observes IFF_RUNNING
          ++fPc1ResetEpoch;fPc1TerminalEpoch=0;
          __atomic_store_n(&fPc1Suspended,1U,__ATOMIC_RELEASE);
+@@ -13862,6 +13869,7 @@ iwx_stop(struct _ifnet *ifp, unsigned origin2J)
+         }
+         return;
+     }
++    if (origin2J == 5) t14LeaveNetwork(&com); // T14: turned off, or on the way to sleep by airportd's own request
+     drain2MPause();
+     const bool stopped2J = tx2IStop(0x100U + origin2J);
+     flow2J(4, origin2J, com.sc_generation, com.sc_ic.ic_if.if_flags, com.sc_flags);
 diff --git a/itlwm/hal_iwx/ItlIwx.hpp b/itlwm/hal_iwx/ItlIwx.hpp
-index 4cfe363..f2e8f88 100644
+index 4cfe363..efd9656 100644
 --- a/itlwm/hal_iwx/ItlIwx.hpp
 +++ b/itlwm/hal_iwx/ItlIwx.hpp
 @@ -157,6 +157,7 @@ public:
@@ -100,12 +108,16 @@ index 4cfe363..f2e8f88 100644
      virtual struct ieee80211com *get80211Controller() override;
      
      static bool intrFilter(OSObject *object, IOFilterInterruptEventSource *src);
-@@ -272,6 +273,10 @@ public:
+@@ -272,6 +273,14 @@ public:
      void    iwx_conf_msix_hw(struct iwx_softc *, int);
      int    iwx_start_hw(struct iwx_softc *);
      void    iwx_stop_device(struct iwx_softc *, unsigned origin2J = 0);
 +    void    t14FirmwareBye(struct iwx_softc *);
 +    void    t14LeaveNetwork(struct iwx_softc *);
++    // the base class's two, except while leaving a network from inside the gate: see ItlIwxBye.inc
++    int     tsleep_nsec(void *ident, int priority, const char *wmesg, int timo);
++    void    wakeupOn(void *ident);
++    void * volatile fT14Wait=nullptr;
 +    bool    t14KeepsNic(struct iwx_softc *);
 +    bool    fT14Leaving=false;
      void    iwx_nic_config(struct iwx_softc *);
@@ -113,10 +125,10 @@ index 4cfe363..f2e8f88 100644
      int    iwx_nic_init(struct iwx_softc *);
 diff --git a/itlwm/hal_iwx/ItlIwxBye.inc b/itlwm/hal_iwx/ItlIwxBye.inc
 new file mode 100644
-index 0000000..e97b816
+index 0000000..42653ec
 --- /dev/null
 +++ b/itlwm/hal_iwx/ItlIwxBye.inc
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,142 @@
 +// ThinkPad T14 Gen 4 (AX211, CNVi 51F1): how the chip is stopped when Wi-Fi goes off or the laptop goes to sleep.
 +// Linux does three things that this driver does not. Without them the chip kept asking the chipset for power in sleep.
 +//   1  the firmware is asked to finish and says so before it is reset (iwl_trans_pcie_fw_reset_handshake)
@@ -187,6 +199,7 @@ index 0000000..e97b816
 +        return;
 +    const uint64_t t = t14Ms();
 +    int result = -1;
++    uint32_t seen = 0;
 +    IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE); // an old one is not an answer
 +    if (iwx_nic_lock(sc)) {
 +        iwx_write_umac_prph(sc, IWX_UREG_DOORBELL_TO_ISR6, iWX_UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE);
@@ -194,6 +207,7 @@ index 0000000..e97b816
 +        result = 0;
 +        for (int i = 0; i < 200; i++) {
 +            const uint32_t cause = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
++            seen |= cause;
 +            if (cause == 0xffffffffU) { result = -2; break; }        // the chip is gone
 +            if (cause & IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE) { result = 1; break; }
 +            if (cause & (IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR | IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2)) { result = -3; break; }
@@ -203,21 +217,49 @@ index 0000000..e97b816
 +    }
 +    sc->sc_uc.uc_ok = 0;    // it has finished, or will be reset: not to be asked twice
 +    t14ByeSay("firmware", result, t, sc->sc_ic.ic_state);
++    if (result != 1) t14ByeSay("cause", (int)seen, t, sc->sc_ic.ic_state);
 +}
 +
-+// Before sleep only, from the power thread and outside the driver's gate: a command waits for its answer with msleep, which keeps
-+// the gate, and the answer comes in through the gate. The same commands as when the driver leaves a network while awake
-+// (iwx_newstate_task, RUN to INIT), which also run outside it. The first one that fails ends it, after a second at most; the stop
-+// that follows goes on in any case. Only when nothing else is changing the state.
++// macOS turns Wi-Fi off before sleep with a request that arrives inside the driver's gate, so a plain msleep there would keep the
++// answer out: it comes in through the same gate. While leaving, the wait looks for the chip's interrupt itself, at most a second.
++int ItlIwx::
++tsleep_nsec(void *ident, int priority, const char *wmesg, int timo)
++{
++    if (!fT14Leaving || !getMainWorkLoop()->inGate())
++        return ItlHalService::tsleep_nsec(ident, priority, wmesg, timo);
++    const uint64_t t = t14Ms();
++    int err = EWOULDBLOCK;
++    fT14Wait = ident;
++    while (t14Ms() - t < 1000) {
++        iwx_intr_msix(this, nullptr, 0);
++        if (!fT14Wait) { err = 0; break; }
++        IOSleep(1);
++    }
++    fT14Wait = nullptr;
++    return err;
++}
++void ItlIwx::
++wakeupOn(void *ident)
++{
++    if (fT14Leaving && fT14Wait == ident) fT14Wait = nullptr;
++    ItlHalService::wakeupOn(ident);
++}
++
++// The same commands as when the driver leaves a network while awake (iwx_newstate_task, RUN to INIT). The first one that fails
++// ends it; the stop that follows goes on in any case. Only when nothing else is changing the state. Why not is in the log.
 +void ItlIwx::
 +t14LeaveNetwork(struct iwx_softc *sc)
 +{
 +    struct ieee80211com *ic = &sc->sc_ic;
-+    if (!(t14Bye & 2) || fT14Leaving || sc->sc_device_family != IWX_DEVICE_FAMILY_AX210 || !sc->sc_uc.uc_ok ||
-+        !(ic->ic_if.if_flags & IFF_RUNNING) || (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) ||
-+        ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN || getMainWorkLoop()->inGate() || sc->ns_nstate != IEEE80211_S_RUN || !ic->ic_bss)
-+        return;
 +    const uint64_t t = t14Ms();
++    if (!(t14Bye & 2) || fT14Leaving || sc->sc_device_family != IWX_DEVICE_FAMILY_AX210 || !sc->sc_uc.uc_ok ||
++        !(ic->ic_if.if_flags & IFF_RUNNING) || !ic->ic_bss)
++        return;
++    if ((sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR)) || ic->ic_opmode != IEEE80211_M_STA ||
++        ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN) {
++        t14ByeSay("not-left", sc->ns_nstate, t, ic->ic_state);
++        return;
++    }
 +    const int generation = sc->sc_generation;
 +    fT14Leaving = true;
 +    iwx_del_task(sc, systq, &sc->ba_task);
@@ -227,6 +269,7 @@ index 0000000..e97b816
 +    if (!err && generation == sc->sc_generation) err = iwx_deauth(sc);
 +    fT14Leaving = false;
 +    t14ByeSay("leave", generation == sc->sc_generation ? err : -1, t, ic->ic_state);
++    if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) t14ByeSay("scanning", 1, t, ic->ic_state);
 +}
 diff --git a/itlwm/hal_iwx/if_iwxreg.h b/itlwm/hal_iwx/if_iwxreg.h
 index fb58207..c5d7a70 100644

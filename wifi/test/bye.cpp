@@ -1,4 +1,5 @@
 // The real ItlIwxBye.inc against a small model of the chip. No hardware, no kernel.
+#include <cerrno>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -32,12 +33,17 @@ static int systq;
 #define IWX_WRITE(sc,r,v) (chipCause &= ~(uint32_t)(v))
 #define IWX_READ(sc,r) (gone ? 0xffffffffu : chipCause)
 struct WL { bool in = false; bool inGate() { return in; } };
-struct ItlIwx { WL wl; WL *getMainWorkLoop() { return &wl; } bool fT14Leaving = false; int runStop = 0, deauth = 0; bool resetInBetween = false; int slow = 3;
+static int baseWaits, woken; static void *replyTo; static uint64_t replyAt;
+struct ItlHalService { int tsleep_nsec(void *, int, const char *, int) { baseWaits++; return 0; } void wakeupOn(void *) { woken++; } };
+struct ItlIwx : ItlHalService { void * volatile fT14Wait = nullptr; int tsleep_nsec(void *, int, const char *, int); void wakeupOn(void *);
+  static int iwx_intr_msix(ItlIwx *x, void *, int) { if (replyTo && now_ms >= replyAt) { void *w = replyTo; replyTo = nullptr; x->wakeupOn(w); } return 1; }
+  int cmd(int answer) { static int desc; replyTo = answer < 0 ? nullptr : &desc; replyAt = now_ms + (answer < 0 ? 0 : answer); return tsleep_nsec(&desc, 0, "", 0); }
+  int answer = 5; WL wl; WL *getMainWorkLoop() { return &wl; } bool fT14Leaving = false; int runStop = 0, deauth = 0; bool resetInBetween = false; int slow = 3;
   int iwx_nic_lock(iwx_softc *) { ev.push_back("lock"); return !nolock; } void iwx_nic_unlock(iwx_softc *) { ev.push_back("unlock"); }
   void iwx_write_umac_prph(iwx_softc *, uint32_t a, uint32_t v) { char b[40]; snprintf(b, 40, "%x=%x", a, v); ev.push_back(b); bell = now_ms; }
   void iwx_del_task(iwx_softc *, int, int *) {}
-  int iwx_run_stop(iwx_softc *sc) { if (wl.in) { puts("COMMAND IN THE GATE"); exit(1); } ev.push_back("run_stop"); now_ms += slow; if (resetInBetween) sc->sc_generation++; return runStop; }
-  int iwx_deauth(iwx_softc *) { ev.push_back("deauth"); now_ms += slow; return deauth; }
+  int iwx_run_stop(iwx_softc *sc) { ev.push_back("run_stop"); if (int e = cmd(answer)) return e; if (resetInBetween) sc->sc_generation++; return runStop; }
+  int iwx_deauth(iwx_softc *) { ev.push_back("deauth"); if (int e = cmd(answer)) return e; return deauth; }
   void t14FirmwareBye(iwx_softc *); void t14LeaveNetwork(iwx_softc *); bool t14KeepsNic(iwx_softc *); };
 #include INC
 static iwx_softc fresh() { iwx_softc s{}; s.sc_device_family = IWX_DEVICE_FAMILY_AX210; s.sc_uc.uc_ok = 1; s.sc_ic.ic_if.if_flags = IFF_RUNNING; s.sc_ic.ic_opmode = IEEE80211_M_STA; s.sc_ic.ic_state = s.ns_nstate = IEEE80211_S_RUN; s.sc_ic.ic_bss = &systq; s.sc_enabled_capa[7] = 2; ev.clear(); chipCause = 0; answerAfter = 12; bell = -1; gone = swerr = nolock = false; t14Bye = 7; t14ByeLog[0] = 0; return s; }
@@ -54,9 +60,12 @@ int main() {
   s = fresh(); nolock = true; x.t14FirmwareBye(&s); ok(has("firmware=-1") && bell == -1, "no access: nothing is written");
   s = fresh(); x.runStop = 5; x.t14LeaveNetwork(&s); ok(ev.size() == 1 && has("leave=5") && !x.fT14Leaving, "a failed command ends the leaving"); x.runStop = 0;
   s = fresh(); x.resetInBetween = true; x.t14LeaveNetwork(&s); ok(ev.size() == 1 && has("leave=-1"), "a reset in between: no further command"); x.resetInBetween = false;
-  s = fresh(); x.wl.in = true; x.t14LeaveNetwork(&s); ok(ev.empty(), "inside the gate no command is sent"); x.wl.in = false;
+  s = fresh(); x.wl.in = true; baseWaits = woken = 0; t = now_ms; x.t14LeaveNetwork(&s); ok(ev.size() == 2 && has("leave=0") && !baseWaits && woken == 2 && now_ms - t < 20, "inside the gate: the answers are fetched, msleep is not used");
+  s = fresh(); x.answer = -1; t = now_ms; x.t14LeaveNetwork(&s); ok(ev.size() == 1 && now_ms - t == 1000 && has(("leave=" + std::to_string(EWOULDBLOCK) + " ").c_str()) && !x.fT14Wait && !x.fT14Leaving, "inside the gate, no answer: one second, then on"); x.answer = 5; x.wl.in = false;
+  s = fresh(); baseWaits = 0; x.t14LeaveNetwork(&s); ok(baseWaits == 2 && has("leave=0"), "outside the gate: the ordinary wait");
+  s = fresh(); baseWaits = 0; x.wl.in = true; x.cmd(1); ok(baseWaits == 1, "not leaving: the ordinary wait, also in the gate"); x.wl.in = false;
   struct { const char *n; void (*f)(iwx_softc &); bool bye; } none[] = {
-    {"not connected", [](iwx_softc &s) { s.sc_ic.ic_state = IEEE80211_S_SCAN; }, true}, {"about to change", [](iwx_softc &s) { s.ns_nstate = IEEE80211_S_AUTH; }, true}, {"searching", [](iwx_softc &s) { s.sc_flags = IWX_FLAG_BGSCAN; }, true},
+    {"not connected", [](iwx_softc &s) { s.sc_ic.ic_state = IEEE80211_S_SCAN; }, true}, {"about to change", [](iwx_softc &s) { s.ns_nstate = IEEE80211_S_AUTH; }, true}, 
     {"already off", [](iwx_softc &s) { s.sc_ic.ic_if.if_flags = 0; }, false}, {"broken", [](iwx_softc &s) { s.sc_flags = IWX_FLAG_HW_ERR; }, false}, {"firmware not up", [](iwx_softc &s) { s.sc_uc.uc_ok = 0; }, false},
     {"another chip", [](iwx_softc &s) { s.sc_device_family = IWX_DEVICE_FAMILY_BZ; }, false}, {"older chip", [](iwx_softc &s) { s.sc_device_family = IWX_DEVICE_FAMILY_22000; }, false}, {"switched off", [](iwx_softc &) { t14Bye = 0; }, false}};
   for (auto &n : none) { s = fresh(); n.f(s); x.t14LeaveNetwork(&s); bool l = ev.empty(); x.t14FirmwareBye(&s); ok(l && (bell != -1) == n.bye, n.n); }

@@ -29,6 +29,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     x.releasedWhenClosed = NO; x.title = @"Jangan disentuh"; x.contentView = [V new]; x.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary; [x makeKeyAndOrderFront:nil]; [w addObject:x]; }
   [NSApp activateIgnoringOtherApps:YES]; spin(1500); pthread_t t; pthread_create(&t, 0, watch, 0);
   NSWindow *x = w.lastObject; double a; NSURL *mc = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"]; NSWorkspaceOpenConfiguration *c = [NSWorkspaceOpenConfiguration configuration];
+  if (!strcmp(round, "penuh")) { x.contentView.wantsLayer = YES;
+    for (int k = 0; k < 6; k++) { a = now(); [x toggleFullScreen:nil]; spin(2600); report(round, k & 1 ? "keluar-penuh" : "layar-penuh", a, now()); }
+    stopIt = 1; pthread_join(t, 0); return 0; }
   for (int k = 0; k < 3; k++) {
     a = now(); [x miniaturize:nil]; spin(900); report(round, "kecilkan", a, now()); spin(300);
     a = now(); [x deminiaturize:nil]; spin(900); report(round, "besarkan", a, now()); spin(300);

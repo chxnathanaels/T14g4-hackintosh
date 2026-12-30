@@ -26,10 +26,10 @@ jobs:
           set -e; cd $RUNNER_TEMP; mkdir T14-Mulus; cp AirportItlwm.kext/Contents/MacOS/AirportItlwm $GITHUB_WORKSPACE/mulus/*.sh T14-Mulus/; clang -arch x86_64 -mmacosx-version-min=26.0 -O2 -fobjc-arc -framework Cocoa $GITHUB_WORKSPACE/mulus/gerak.m -o T14-Mulus/gerak
           curl -fsSLo oc.zip https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip; unzip -qo oc.zip 'Utilities/ocvalidate/*' -d ocr; cp ocr/Utilities/ocvalidate/ocvalidate T14-Mulus/; T14-Mulus/ocvalidate $GITHUB_WORKSPACE/EFI/OC/config.plist || true
           (cd T14-Mulus; chmod 755 gerak ocvalidate *.sh; shasum -a 256 $(ls | grep -v SUMS) > SUMS); ditto -c -k --keepParent T14-Mulus T14-Mulus.zip; mkdir uz; ditto -x -k T14-Mulus.zip uz
-          bash $GITHUB_WORKSPACE/mulus/test/app.sh $RUNNER_TEMP/uz/T14-Mulus $GITHUB_WORKSPACE/EFI | tee app.txt; grep -q "ALL OK" app.txt
+          (cd $GITHUB_WORKSPACE; git fetch -q --depth 5 origin wifi-sleep-prev:prev); export LALUREF=prev; bash $GITHUB_WORKSPACE/mulus/test/app.sh $RUNNER_TEMP/uz/T14-Mulus $GITHUB_WORKSPACE/EFI | tee app.txt; grep -q "ALL OK" app.txt
       - name: the animations play
         run: |
-          cd $RUNNER_TEMP; T14-Mulus/gerak motion; (sleep 9; screencapture -x s1.png; sleep 2; screencapture -x s2.png) & GERAK_TES=1 perl -e 'alarm 90; exec @ARGV' T14-Mulus/gerak tes; echo "exit $?"; wait
+          cd $RUNNER_TEMP; T14-Mulus/gerak motion; (sleep 9; screencapture -x s1.png; sleep 2; screencapture -x s2.png) & GERAK_TES=1 perl -e 'alarm 90; exec @ARGV' T14-Mulus/gerak penuh; echo "exit $?"; wait
       - name: publish
         run: |
           set -e; cd $RUNNER_TEMP; git init -q pub; cd pub; cp -R ../AirportItlwm.kext ../report.txt ../T14-Mulus.zip .; cp ../s1.png ../s2.png . 2>/dev/null || true; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/wifi-sleep-out

@@ -42,12 +42,9 @@ G
   t caffeinate 'sleep 1'; t top "echo '$3'"; t xattr true; echo ${5:-n} >$D/tty
   out=$(sudo T_BIN=$B T_ROOT=$D T_SET=0 T_CALM=0 T_STEP=0 T_WAKE=0 T_TICK=0 T_TTY=$D/tty /bin/bash $K/mulus.sh tes 2>&1); rc=$?; L=$D/Library/GPUBundles/nvmtl-xe/xe-live; }
 restored() { [ ! -e "$L" ] && [ "$(cat $D/hc)" = 4 ] && [ "$(cat $D/bye)" = 7 ] && [ -s $D/home/Desktop/mulus.txt ]; }
-laptop "7 1" on "3.0 Terminal" true; echo "$out" | sed 's/^/     /'; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 0 7 1 " ] && echo "$out" | grep -q SELESAI; ok $? "tes biasa: cara 7 0 7 1, semua setelan kembali"
-[ "$(cut -d' ' -f2- $D/seen | tr '\n' ';')" = "xe=1981833728 65306625 hc=4;xe=1981833728 333742081 hc=4;xe=1981833728 65306625 hc=2;xe=1981833728 65306625 hc=4;" ]; ok $? "saklar animasi: $(cat $D/seen | tr '\n' ';')"
-grep -q "sekarang.*jeda >25 ms: 3 kali, >50 ms: 1 kali, terpanjang 66" $D/home/Desktop/mulus.txt; ok $? "ringkasan animasi"
-laptop "1" on "3.0 Terminal" true; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 3 1 0 " ]; ok $? "cara 7 gagal: dicoba 3 1 0"
-laptop "7" off "3.0 Terminal" true; restored && [ ! -e $D/seen ] && echo "$out" | grep -q "Reduce Motion"; ok $? "Reduce Motion nyala: animasi dilewati"
-laptop "7" on "99.0 Spotlight" true; restored && [ ! -e $D/hemat ] && echo "$out" | grep -q "proses yang sibuk"; ok $? "ada yang macet: layar diam dilewati"
-laptop "7" on "3.0 x" "echo 1 >\$T_ROOT/Library/XeGfx-G15/t14/hemat" y; restored && [ "$(tr '\n' ' ' <$D/hemat)" = " simpan " ] && [ "$(tail -1 $D/sec)" = 30 ]; ok $? "lebih irit dan layarnya normal: disimpan"
-laptop "7" on "3.0 x" "echo 1 >\$T_ROOT/Library/XeGfx-G15/t14/hemat" n; restored && [ "$(tr '\n' ' ' <$D/hemat)" = " balik " ]; ok $? "layarnya tidak normal: tidak disimpan"
+laptop "7 1" on x true; echo "$out" | sed 's/^/     /'; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 0 7 " ] && echo "$out" | grep -q SELESAI; ok $? "tes biasa: 7 0 7, semua kembali"
+grep -q "penuh xe=1986028032 65306625" $D/seen; ok $? "pencatat menyala selama layar penuh: $(cat $D/seen)"
+laptop "0" on x true; restored && [ "$(tr '\n' ' ' <$D/cara)" = "7 3 " ]; ok $? "cara 7 gagal: lalu 3"
+fresh; cp "$E/OC/Kexts/AirportItlwm.kext/Contents/MacOS/AirportItlwm" "$M/$W/AirportItlwm.old"; git -C "$E" show ${LALUREF:-origin/none}:AirportItlwm.kext/Contents/MacOS/AirportItlwm >"$M/$W/AirportItlwm" 2>/dev/null
+if [ "$(h "$M/$W/AirportItlwm")" = 4fba3bf7a39e8e2a ]; then o=$(go pasang); echo "$o" | grep -q SELESAI && [ "$(h "$M/$W/AirportItlwm")" = "$(h "$P/AirportItlwm")" ] && [ "$(h "$M/$W/AirportItlwm.old")" = ab8688febf2ccc78 ]; ok $? "di atas versi tadi malam: $o"; o=$(go balik); [ "$(h "$M/$W/AirportItlwm")" = ab8688febf2ccc78 ]; ok $? "lalu balik ke yang asli"; else ok 1 "versi tadi malam tidak ada untuk dites"; fi
 [ $bad = 0 ] && echo "ALL OK" || echo "NOT OK"; exit $bad
