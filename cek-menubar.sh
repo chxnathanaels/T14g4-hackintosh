@@ -19,7 +19,12 @@ find /Library/GPUBundles/nvmtl-xe "$H/Library/Caches" /private/var/folders /Libr
 rm -f /tmp/.cek-boot
 echo; echo "== isi simpanan sekarang"
 for d in /Library/GPUBundles/nvmtl-xe/aircache /Library/GPUBundles/nvmtl-xe/spvcache $(find /private/var/folders -maxdepth 4 \( -name "nvmtl*" -o -name "mesa_shader_cache*" \) -type d 2>/dev/null); do [ -d "$d" ] && echo "$(find "$d" -type f | wc -l | tr -d ' ') file, $(du -sk "$d" | cut -f1) KB, $(stat -f '%Su %Sp' "$d") $d"; done
-echo; echo "== pesan ControlCenter, SystemUIServer, dan XeGfx pada 3 menit pertama"
-/usr/bin/log show --start "$(T $B)" --end "$(T $((B+180)))" --style compact --predicate '(process == "ControlCenter" OR process == "SystemUIServer" OR process == "WindowServer") AND (eventMessage CONTAINS "NullMoth" OR eventMessage CONTAINS[c] "status item" OR eventMessage CONTAINS[c] "timed out" OR eventMessage CONTAINS[c] "timeout" OR eventMessage CONTAINS[c] "hang" OR eventMessage CONTAINS[c] "launch")' 2>/dev/null | cut -c1-230 | awk '{k=$0; sub(/^[^ ]+ [^ ]+ /,"",k); if(n[k]++<2) print}' | head -120
+F=$(mktemp /tmp/cek-menubar.XXXXXX)
+/usr/bin/log show --start "$(T $B)" --end "$(T $((B+180)))" --style compact --predicate 'process == "ControlCenter" OR process == "SystemUIServer" OR process == "WindowServer" OR (eventMessage CONTAINS "NullMoth")' 2>/dev/null > "$F"
+echo; echo "== kesibukan per detik sesudah boot (baris log): CC=ControlCenter SU=SystemUIServer WS=WindowServer"
+awk -v b="$(date -r $B +%H:%M:%S)" 'BEGIN{split(b,t,":"); b0=t[1]*3600+t[2]*60+t[3]} /^20[0-9][0-9]-/{split($2,t,":"); s=int(t[1]*3600+t[2]*60+t[3]-b0); if(s<0)s+=86400; split($4,p,"["); n[s" "p[1]]++; if(s>m)m=s} END{for(i=0;i<=m&&i<=180;i++){a=n[i" ControlCenter"]+0;c=n[i" SystemUIServer"]+0;w=n[i" WindowServer"]+0; if(a+c+w)printf "%3d CC %4d SU %4d WS %5d\n",i,a,c,w}}' "$F"
+echo; echo "== kesalahan dan waktu habis (maks 2 kali per jenis)"
+grep -E '^20[0-9]{2}-' "$F" | grep -E "NullMoth|timed out|[Tt]imeout|status item|NSStatusItem| F  | E  ControlCenter| E  SystemUIServer" | cut -c1-230 | awk '{k=$0; sub(/^[^ ]+ [^ ]+ /,"",k); sub(/\[[0-9a-f:]+\]/,"",k); gsub(/0x[0-9a-f]+|[0-9]+/,"#",k); if(n[k]++<2) print}' | head -90
+rm -f "$F"
 } > "$O" 2>&1
 chown "$U" "$O"; echo "Selesai. Kirim file ini: $O"
