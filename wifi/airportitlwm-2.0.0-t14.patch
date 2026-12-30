@@ -113,10 +113,10 @@ index 4cfe363..f2e8f88 100644
      int    iwx_nic_init(struct iwx_softc *);
 diff --git a/itlwm/hal_iwx/ItlIwxBye.inc b/itlwm/hal_iwx/ItlIwxBye.inc
 new file mode 100644
-index 0000000..686233a
+index 0000000..e97b816
 --- /dev/null
 +++ b/itlwm/hal_iwx/ItlIwxBye.inc
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,111 @@
 +// ThinkPad T14 Gen 4 (AX211, CNVi 51F1): how the chip is stopped when Wi-Fi goes off or the laptop goes to sleep.
 +// Linux does three things that this driver does not. Without them the chip kept asking the chipset for power in sleep.
 +//   1  the firmware is asked to finish and says so before it is reset (iwl_trans_pcie_fw_reset_handshake)
@@ -158,13 +158,14 @@ index 0000000..686233a
 +static void t14ByeSay(const char *what, int result, uint64_t since, int state)
 +{
 +    char line[96];
-+    snprintf(line, sizeof(line), "%s=%d %llums state=%d mode=%d; ", what, result, t14Ms() - since, state, t14Bye);
++    snprintf(line, sizeof(line), "%s=%d %llums state=%d mode=%d; ", what, result, (unsigned long long)(t14Ms() - since), state, t14Bye);
 +    size_t n = strlen(line), have = strlen(t14ByeLog);
 +    while (have + n >= sizeof(t14ByeLog)) {
-+        const char *cut = strstr(t14ByeLog, "; ");
-+        if (!cut) { t14ByeLog[0] = 0; have = 0; break; }
-+        have = strlen(cut + 2);
-+        memmove(t14ByeLog, cut + 2, have + 1);
++        size_t cut = 0; // the end of the oldest one. No strstr in the kernel
++        while (cut + 1 < have && !(t14ByeLog[cut] == ';' && t14ByeLog[cut + 1] == ' ')) cut++;
++        if (cut + 2 > have) { t14ByeLog[0] = 0; have = 0; break; }
++        have -= cut + 2;
++        memmove(t14ByeLog, t14ByeLog + cut + 2, have + 1);
 +    }
 +    memcpy(t14ByeLog + have, line, n + 1);
 +}
