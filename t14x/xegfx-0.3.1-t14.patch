@@ -3204,6 +3204,23 @@ index 0000000..caf453d
 +void xifbHdmiCreate(XeGfxIntelFramebuffer *main) { XeGfxIntelHDMIFramebuffer::create(main); }
 +int xifbHdmiState() { return XeGfxIntelHDMIFramebuffer::state(); }
 +void xifbHdmiCoreDown() { XeGfxIntelHDMIFramebuffer::coreGoesDown(); }
+diff --git a/plugin/NVMTLLibraryLoad.m b/plugin/NVMTLLibraryLoad.m
+index 1ffed41..a54269a 100644
+--- a/plugin/NVMTLLibraryLoad.m
++++ b/plugin/NVMTLLibraryLoad.m
+@@ -1838,7 +1838,11 @@ NSData *nvmtl_translate_with_fc(NSString *ll, NSString *stage, const uint32_t *i
+     if (xlate_fc(ll.UTF8String, stage.UTF8String, idx, sizes, payloads, n, &out, &out_len, e, sizeof e) != 0) {
+         if (g_fc_expect_link && nvmtl_needs_visible_link(ll, @(e)))
+             nvlog("function constants: this function calls linked visible functions; it is specialized when its pipeline is created");
+-        else nvlog("function constants: re-translate FAILED: %s", e);
++        else {
++            nvlog("function constants: re-translate FAILED: %s", e);
++            // kept like any other refused shader (bounded, nvmtl_failed_air.h): every WebGL shader comes through here
++            nvmtl_failed_air_store([@"constants-" stringByAppendingString:stage], stage.UTF8String, e, ll);
++        }
+         // NVMTL_FC_FAIL_DUMP=<dir>: keep the refused module (AIR text, stage, constant values, error) so the refusal can be
+         // replayed offline against the translator; nothing is written unless the variable is set.
+         nvmtl_fc_dump(getenv("NVMTL_FC_FAIL_DUMP"), ll, stage, idx, sizes, payloads, n, e);
 diff --git a/plugin/NVMTLObjects.m b/plugin/NVMTLObjects.m
 index 5fc2d53..96eb4a5 100644
 --- a/plugin/NVMTLObjects.m
@@ -3469,6 +3486,23 @@ index 7b08374..a56287c 100644
  # In-process SPIR-V validation (the same crate and version the wrapper already uses in its tests).
  spirv-tools = "0.13.3"
  serde = { version = "1", features = ["derive"], optional = true }
+diff --git a/translator/translator/src/lib.rs b/translator/translator/src/lib.rs
+index 7c1923e..575cde3 100644
+--- a/translator/translator/src/lib.rs
++++ b/translator/translator/src/lib.rs
+@@ -1877,6 +1877,12 @@ pub fn inline_and_forward_object_fields(ll: &str) -> Option<String> {
+     native::inline_and_forward_object_fields(ll)
+ }
+ 
++/// The last retry form of a graphics function: helpers of any linkage inlined (see native::inline). None when the module
++/// calls none that the first form left.
++pub fn inline_called_and_forward_object_fields(ll: &str) -> Option<String> {
++    native::inline_called_and_forward_object_fields(ll)
++}
++
+ thread_local! {
+     static ARGBUF_SAMPLERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
 diff --git a/translator/translator/src/native/cfg/graph.rs b/translator/translator/src/native/cfg/graph.rs
 index d423b73..fa8d0de 100644
 --- a/translator/translator/src/native/cfg/graph.rs
@@ -4081,10 +4115,31 @@ index 2ab7902..86f2f90 100644
      fn forward_local_reorder_moves_def_before_later_use() {
          let mut blocks = vec![
 diff --git a/translator/translator/src/native/inline.rs b/translator/translator/src/native/inline.rs
-index 1143ff1..9a74648 100644
+index 1143ff1..a4235cf 100644
 --- a/translator/translator/src/native/inline.rs
 +++ b/translator/translator/src/native/inline.rs
-@@ -480,6 +480,12 @@ fn is_name_char(c: char) -> bool {
+@@ -457,11 +457,15 @@ fn parse_call_args(args_str: &str) -> Option<Vec<String>> {
+ 
+ fn arg_value_token(chunk: &str) -> Option<String> {
+     let toks = super::lex::split_top_level_whitespace(chunk);
+-    let last = *toks.last()?;
+-    if last.starts_with('%') {
+-        return Some(last.to_string());
+-    }
+-    Some(last.to_string())
++    Some(toks[value_start(&toks)?..].join(" "))
++}
++
++/// Where the value of `<type> [attributes] <value>` starts in its tokens. A value is one token, except a vector constant
++/// spelled `splat (float 1.000000e+00)`: taken as its last token alone, a helper called with `vec3(1.0)` or returning
++/// `vec4(1.0)` was inlined with `(float 1.000000e+00)` in its place, and the module was refused.
++fn value_start(toks: &[&str]) -> Option<usize> {
++    let last = toks.len().checked_sub(1)?;
++    Some(if last > 0 && toks[last - 1] == "splat" && toks[last].starts_with('(') { last - 1 } else { last })
+ }
+ 
+ fn strip_leading_word<'a>(s: &'a str, words: &[&str]) -> &'a str {
+@@ -480,6 +484,12 @@ fn is_name_char(c: char) -> bool {
      c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$' || c == '-'
  }
  
@@ -4097,7 +4152,7 @@ index 1143ff1..9a74648 100644
  fn rename_line(
      line: &str,
      value_map: &HashMap<String, String>,
-@@ -1022,10 +1028,13 @@ fn inline_body_to_fixpoint(
+@@ -1022,10 +1032,13 @@ fn inline_body_to_fixpoint(
      selected_pointer: Option<&str>,
  ) -> Option<Vec<String>> {
      let mut budget = 100_000usize;
@@ -4112,7 +4167,7 @@ index 1143ff1..9a74648 100644
          body = inline_one(body, idx, internal, counter, selected_pointer.is_some())?;
          budget -= 1;
          if budget == 0 {
-@@ -1154,20 +1163,19 @@ fn inline_one(
+@@ -1154,20 +1167,19 @@ fn inline_one(
      // predecessor are relabelled wherever they are, including loop headers above the call (a loop whose body was a
      // call kept its back-edge value under the old label, the emitter dropped it, and the loop never advanced: Blender
      // Eevee's light loop hung the GPU). The call's own block keeps its label for the lines before the call.
@@ -4145,7 +4200,7 @@ index 1143ff1..9a74648 100644
      new_body.push(format!("{call_indent}br label %{entry_target}"));
      new_body.extend(renamed);
      new_body.push(format!("{cont_label}:"));
-@@ -1181,7 +1189,9 @@ fn inline_one(
+@@ -1181,7 +1193,9 @@ fn inline_one(
              let mut return_value = HashMap::default();
              return_value.insert(result.clone(), non_void[0].0.clone());
              for line in &mut after_relabeled {
@@ -4156,7 +4211,7 @@ index 1143ff1..9a74648 100644
              }
          } else {
              let ret_ty = if !call.ret_ty.is_empty() {
-@@ -1252,7 +1262,9 @@ fn inline_single_block_leaf(
+@@ -1252,7 +1266,9 @@ fn inline_single_block_leaf(
          }
          let result_map = crate::fxhash::map_from([(result.clone(), returned)]);
          for line in &mut after {
@@ -4167,7 +4222,19 @@ index 1143ff1..9a74648 100644
          }
      }
      let mut new_body = Vec::with_capacity(body.len() + replacement.len());
-@@ -1393,13 +1405,8 @@ fn enclosing_block_label(before: &[String]) -> Option<String> {
+@@ -1304,9 +1320,8 @@ fn parse_ret(line: &str) -> Option<RetKind> {
+     if toks.len() < 2 {
+         return None;
+     }
+-    let val = (*toks.last()?).to_string();
+-    let ty = toks[..toks.len() - 1].join(" ");
+-    Some(RetKind::Value(ty, val))
++    let at = value_start(&toks)?;
++    Some(RetKind::Value(toks[..at].join(" "), toks[at..].join(" ")))
+ }
+ 
+ fn leading_ws(line: &str) -> &str {
+@@ -1393,13 +1408,8 @@ fn enclosing_block_label(before: &[String]) -> Option<String> {
      None
  }
  
@@ -4183,7 +4250,7 @@ index 1143ff1..9a74648 100644
      let mut out = String::with_capacity(line.len());
      let mut rest = line;
      loop {
-@@ -1434,9 +1441,14 @@ fn relabel_phi_preds(line: &str, bcall: Option<&str>, cont: &str) -> String {
+@@ -1434,9 +1444,14 @@ fn relabel_phi_preds(line: &str, bcall: Option<&str>, cont: &str) -> String {
  }
  
  fn is_phi_line(line: &str) -> bool {
@@ -4201,7 +4268,7 @@ index 1143ff1..9a74648 100644
      }
      false
  }
-@@ -2130,6 +2142,41 @@ mod b52_equiv_tests {
+@@ -2130,6 +2145,41 @@ mod b52_equiv_tests {
          assert!(parse_call("  %r = callx float @foo(float %x)").is_none());
      }
  
@@ -4243,7 +4310,77 @@ index 1143ff1..9a74648 100644
      #[test]
      fn find_dot_inl_is_the_leftmost_occurrence_str_find_gave() {
          for hay in [
-@@ -2604,11 +2651,12 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
+@@ -2212,6 +2262,69 @@ pub(crate) fn inline_and_forward_object_fields(san_ll: &str) -> Option<String> {
+     Some(out)
+ }
+ 
++/// The last retry form: as `inline_and_forward_object_fields`, with every helper the module calls spliced in whatever its
++/// linkage. ANGLE's Metal output (WebGL in Safari, Chrome and Electron) declares the page's own functions without `static`,
++/// so they are ordinary definitions, not `internal` ones: the first form left them as calls, and a texture handed to one
++/// never reached its sample or fetch. None when the module calls no such function.
++pub(crate) fn inline_called_and_forward_object_fields(san_ll: &str) -> Option<String> {
++    inline_and_forward_object_fields(&mark_called_definitions_internal(san_ll)?)
++}
++
++/// Marks `internal` each definition that is only ever called directly: not an entry point, and named nowhere but in calls
++/// and its own header (metadata lists the entry points and the visible functions). None when there is none.
++fn mark_called_definitions_internal(ll: &str) -> Option<String> {
++    let mut called: HashSet<String> = HashSet::default();
++    let mut named: HashSet<String> = HashSet::default();
++    for line in ll.lines() {
++        let own = if line.starts_with("define") {
++            parse_def_header(line).map(|sig| sig.name)
++        } else {
++            parse_call(line).map(|call| {
++                called.insert(call.callee.clone());
++                call.callee
++            })
++        };
++        let mut skip = own.as_deref();
++        for (at, _) in line.match_indices('@') {
++            let rest = &line[at..];
++            let end = if rest[1..].starts_with('"') {
++                rest[2..].find('"').map_or(rest.len(), |q| q + 3)
++            } else {
++                rest[1..].find(|c: char| !is_name_char(c)).map_or(rest.len(), |e| e + 1)
++            };
++            let symbol = &rest[..end];
++            if skip == Some(symbol) {
++                skip = None;
++                continue;
++            }
++            named.insert(symbol.to_string());
++        }
++    }
++    let mut changed = false;
++    let mut out = String::with_capacity(ll.len() + 256);
++    for line in ll.lines() {
++        let mark = line.starts_with("define ")
++            && parse_def_header(line).is_some_and(|sig| {
++                !sig.internal && !sig.static_initializer && called.contains(&sig.name) && !named.contains(&sig.name)
++            });
++        if mark {
++            changed = true;
++            out.push_str("define internal ");
++            let rest = line["define ".len()..].trim_start();
++            // a linkage word would come second to `internal`
++            let rest = ["linkonce_odr ", "linkonce ", "weak_odr ", "weak ", "external ", "available_externally "]
++                .iter()
++                .find_map(|word| rest.strip_prefix(word))
++                .unwrap_or(rest);
++            out.push_str(rest);
++        } else {
++            out.push_str(line);
++        }
++        out.push('\n');
++    }
++    changed.then_some(out)
++}
++
+ /// A switch becomes an if/else-if chain, one test block per distinct case target (`if (t == A || t == B) ... else if
+ /// (t == C) ...` as clang emits it). Once a helper is inlined, the arm that returned no longer ends the function, and the
+ /// structurizer found no merge for the switch (Blender's Eevee light loop, the inlined light-attenuation helper); the
+@@ -2604,11 +2717,12 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
              .collect()
      }
      // used, and only as the address of a pointer load or store, never as the stored value
@@ -4261,7 +4398,7 @@ index 1143ff1..9a74648 100644
              .peekable();
          uses.peek().is_some() && uses.all(|t| {
              if let Some((_, rest)) = t.split_once(" = ") {
-@@ -2677,7 +2725,7 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
+@@ -2677,7 +2791,7 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
              // the first member instead: ANGLE fills `array<TextureEnv, 16>` through `bitcast ptr %envs to ptr` for element
              // 0 and through GEPs for the rest, so element 0 alone was never forwarded and the shader was refused (the
              // WebGL text renderer of xterm.js picks one of 16 textures; the context was lost).
@@ -4270,7 +4407,7 @@ index 1143ff1..9a74648 100644
                  continue;
              }
              Addr { root: base.root.clone(), root_ty: base.root_ty.clone(), path: base.path.clone(), ty: base.ty.clone(), inbounds: base.inbounds }
-@@ -2746,7 +2794,7 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
+@@ -2746,7 +2860,7 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
              Addr { root: base.root.clone(), root_ty: base.root_ty.clone(), path, ty, inbounds: inbounds && base.inbounds }
          };
          let mut canonical = derived;
@@ -4279,7 +4416,7 @@ index 1143ff1..9a74648 100644
              let mut path = canonical.path.clone();
              let mut ty = canonical.ty.clone();
              while !matches!(resolve(&ty, named), Some(LlType::Ptr(_))) {
-@@ -2812,16 +2860,13 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
+@@ -2812,16 +2926,13 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
      // texture and sampler locals and is never read. Storing an address into such an object is not an escape; counted as
      // one, the sampler local kept its load, the emitter lost the store of the sampler handle, and the shader read its
      // sampler index through a null address (a GPU MMU fault in Chrome WebGL2, #419; patch by eisda).
@@ -4298,7 +4435,7 @@ index 1143ff1..9a74648 100644
                  let Some((name, rest)) = t.split_once(" = ") else { return false };
                  if name == a.as_str() && rest.starts_with("alloca ") {
                      continue;
-@@ -2835,21 +2880,18 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
+@@ -2835,21 +2946,18 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
                  }
                  return false;
              }
@@ -4329,7 +4466,7 @@ index 1143ff1..9a74648 100644
              })
          })
          .cloned()
-@@ -2927,7 +2969,7 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
+@@ -2927,7 +3035,7 @@ fn forward_object_fields_in(f: &mut FuncBlock, named_types: &HashMap<String, sup
          let Some((name, rest)) = line.trim().split_once(" = ") else { continue };
          if rest.starts_with("bitcast ") && (allocas.iter().any(|root| mentions(rest, root))
              || field_of.keys().any(|field| mentions(rest, field)))
@@ -4338,7 +4475,7 @@ index 1143ff1..9a74648 100644
                  .all(|use_line| def_lhs(use_line) == Some(name)
                      || is_local_lifetime_call(use_line))
          {
-@@ -3124,7 +3166,7 @@ fn is_local_lifetime_call(line: &str) -> bool {
+@@ -3124,7 +3232,7 @@ fn is_local_lifetime_call(line: &str) -> bool {
  /// `text` names the value `name` (not just a longer name starting with it)
  fn mentions(text: &str, name: &str) -> bool {
      let mut from = 0;
@@ -4347,7 +4484,7 @@ index 1143ff1..9a74648 100644
          let end = from + p + name.len();
          let next = text[end..].chars().next();
          if !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
-@@ -3135,6 +3177,48 @@ fn mentions(text: &str, name: &str) -> bool {
+@@ -3135,6 +3243,48 @@ fn mentions(text: &str, name: &str) -> bool {
      false
  }
  
@@ -4563,6 +4700,22 @@ index 9a71966..7e24609 100644
          let start = from + at;
          let end = start + name.len();
          if line[end..].chars().next().is_none_or(|c| !is_name_char(c)) {
+diff --git a/translator/translator/src/native/mod.rs b/translator/translator/src/native/mod.rs
+index e0961ae..9784f45 100644
+--- a/translator/translator/src/native/mod.rs
++++ b/translator/translator/src/native/mod.rs
+@@ -275,6 +275,11 @@ pub(crate) fn inline_and_forward_object_fields(san_ll: &str) -> Option<String> {
+     inline::inline_and_forward_object_fields(san_ll)
+ }
+ 
++/// See inline::inline_called_and_forward_object_fields: the last retry form of a module every other form failed for.
++pub(crate) fn inline_called_and_forward_object_fields(san_ll: &str) -> Option<String> {
++    inline::inline_called_and_forward_object_fields(san_ll)
++}
++
+ /// See stencil_export: a fragment stencil export lowered to a per-bit discard the driver replays.
+ pub(crate) fn lower_stencil_export_module(module: &mut crate::spirv_module::Module) -> bool {
+     // A module the per-bit lowering cannot take (it already has push constants, for one) still must not reach NAK with the
 diff --git a/translator/wrapper/Cargo.lock b/translator/wrapper/Cargo.lock
 index d935b22..338fff7 100644
 --- a/translator/wrapper/Cargo.lock
@@ -4576,10 +4729,53 @@ index d935b22..338fff7 100644
   "serde_json",
   "spirv",
 diff --git a/translator/wrapper/src/lib.rs b/translator/wrapper/src/lib.rs
-index 99f2fd4..c31f994 100644
+index 99f2fd4..81dd21e 100644
 --- a/translator/wrapper/src/lib.rs
 +++ b/translator/wrapper/src/lib.rs
-@@ -282,6 +282,17 @@ fn translate_with_pointer_retry(
+@@ -208,7 +208,20 @@ fn translate_one(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
+ 
+ fn translate_one_here(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
+     // one parse per distinct text for the whole translation, its retries included
+-    metal2vulkan::with_parse_cache(|| translate_with_pointer_retry(ll, |ll| translate_one_as_written(ll, st)))
++    metal2vulkan::with_parse_cache(|| {
++        let failed = match translate_with_pointer_retry(ll, |ll| translate_one_as_written(ll, st)) {
++            Ok(v) => return Ok(v),
++            Err(e) => e,
++        };
++        // A graphics function refused in every form so far gets one more: all the helpers it calls inlined, not only the
++        // `internal` ones. A refused WebGL shader costs the page its context. The first error stays the
++        // answer, because the plugin reads it (a call to a visible function that is linked later, for one).
++        if matches!(st, Stage::Kernel) || ll.len() > 4 << 20 || ll.contains(".MTL_VISIBLE_FN_REF") { return Err(failed) }
++        let Some(last) = metal2vulkan::inline_called_and_forward_object_fields(ll) else { return Err(failed) };
++        dump_retry_ll(&last);
++        translate_with_pointer_retry(&last, |ll| translate_one_as_written(ll, st))
++            .map_err(|e| format!("{failed}; with every called function inlined: {e}"))
++    })
+ }
+ 
+ // Keep the same translation options on both attempts. In particular, the
+@@ -255,7 +268,9 @@ fn translate_with_pointer_retry(
+             // ANGLE's user main left as a call takes the uniform-buffer pointer as an argument, which the emitter types
+             // two ways (#406's "owned IAdd operands", #419; patch by eisda); inlined, the pointer never crosses a call
+             || e.contains("owned OpFunctionCall argument type disagrees") || e.contains("owned IAdd operands do not match")
+-            || (e.contains("owned AccessChain") && e.contains("references undefined id")) =>
++            // any instruction, not only an AccessChain: a texelFetch in a helper WebKit and Chrome leave as a call (Canva's
++            // photo editor, "owned ImageFetch"; the context was lost and the photo went white)
++            || e.contains("references undefined id") || e.contains("used before its definition") =>
+         {
+             let inlined = metal2vulkan::inline_and_forward_object_fields(ll);
+             if inlined.is_none() && !e.contains("sampler operand") { return Err(e) }
+@@ -267,7 +282,8 @@ fn translate_with_pointer_retry(
+             // The call-crossing failures hold no argument-buffer sampler; in the sampler-heap mode their inlined
+             // uniform-buffer read came out as a null constant (#419), so the ordinary translation goes first for them.
+             let call_crossing = e.contains("owned OpFunctionCall argument type disagrees")
+-                || e.contains("owned IAdd operands do not match") || e.contains("references undefined id");
++                || e.contains("owned IAdd operands do not match") || e.contains("references undefined id")
++                || e.contains("used before its definition");
+             if call_crossing {
+                 if let Some(text) = inlined.as_deref() {
+                     if let Ok(v) = translate(text) { return Ok(v); }
+@@ -282,6 +298,17 @@ fn translate_with_pointer_retry(
                  })
                  .map_err(|e2| format!("{e}; retry {how}: {e2}"))
          }
@@ -4597,7 +4793,7 @@ index 99f2fd4..c31f994 100644
          Err(e) => Err(e),
      }
  }
-@@ -1469,3 +1480,21 @@ mod ffi_guard_tests {
+@@ -1469,3 +1496,49 @@ mod ffi_guard_tests {
          }
      }
  }
@@ -4617,6 +4813,34 @@ index 99f2fd4..c31f994 100644
 +        // size_viewport_inv sits after four colours, four floats and one float2
 +        assert!(asm.lines().any(|l| l.starts_with("OpMemberDecorate") && l.trim_end().ends_with("3 Offset 88")), "{asm}");
 +        assert!(!asm.contains("OpTypeRuntimeArray"), "the declared struct, not an array of the first read's type:\n{asm}");
++    }
++}
++
++// WebGL shaders as Safari's ANGLE and the Metal compiler make them. Refused, each one cost the page its context: in Canva's
++// photo editor the photo went white in Safari, and Chrome reloaded the page.
++#[cfg(test)]
++mod webgl_helper_tests {
++    use super::*;
++
++    fn refused_as_written_and_translated_by_the_retries(ll: &str, reason: &str) {
++        let e = translate_one_as_written(ll, Stage::Fragment).expect_err("the module needs a retry");
++        assert!(e.contains(reason), "{e}");
++        let spv = translate_one(ll, Stage::Fragment).unwrap_or_else(|e| panic!("the shader must translate: {e}"));
++        assert_eq!(spv[..4], [0x03, 0x02, 0x23, 0x07]);
++    }
++
++    // a helper called with vec3(1.0): inlined, the constant lost its `splat`
++    #[test]
++    fn a_helper_that_takes_a_vector_of_ones_and_one_texture_of_an_array() {
++        refused_as_written_and_translated_by_the_retries(
++            include_str!("../tests/fixtures/webgl_sampler_array_helper.ll"), "the texture operand is a pointer placeholder");
++    }
++
++    // a helper that reads single texels, with the texture's size
++    #[test]
++    fn a_helper_that_fetches_texels_of_one_texture_of_an_array() {
++        refused_as_written_and_translated_by_the_retries(
++            include_str!("../tests/fixtures/webgl_texel_fetch_helper.ll"), "used before its definition");
 +    }
 +}
 diff --git a/translator/wrapper/tests/fixtures/buffer_through_object_field.ll b/translator/wrapper/tests/fixtures/buffer_through_object_field.ll
@@ -4689,3 +4913,723 @@ index 0000000..802e6fa
 +!5 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 96, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"Uniforms", !"air.arg_name", !"uniform_buf"}
 +!7 = !{i32 2, i32 8, i32 0}
 +!8 = !{!"Metal", i32 2, i32 0, i32 0}
+diff --git a/translator/wrapper/tests/fixtures/webgl_sampler_array_helper.ll b/translator/wrapper/tests/fixtures/webgl_sampler_array_helper.ll
+new file mode 100644
+index 0000000..ff38f9e
+--- /dev/null
++++ b/translator/wrapper/tests/fixtures/webgl_sampler_array_helper.ll
+@@ -0,0 +1,365 @@
++; ModuleID = 'nvmtl-air'
++source_filename = "main0"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64_v28-apple-macosx26.7.0"
++
++%struct.ANGLE_TextureEnvs = type { %"struct.metal::array" }
++%"struct.metal::array" = type { [4 x %struct.ANGLE_TextureEnv] }
++%struct.ANGLE_TextureEnv = type { ptr, ptr }
++%struct.ANGLE_UserUniforms = type { float }
++%struct.ANGLEUniformBlock = type { <2 x float>, i32, i32, i32, i32, <2 x i32>, <4 x i32>, i32, i32, <2 x i32> }
++%"struct.metal::sampler" = type { ptr addrspace(2) }
++%"struct.metal::texture2d" = type { ptr addrspace(1) }
++
++@__metal_implicit_fc_pred_0 = internal addrspace(2) global i8 0, align 1
++@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_program_source, ptr null }]
++@_Z26ANGLEWriteHelperSampleMask.MTL_FC_INIT_5_b = internal unnamed_addr addrspace(2) externally_initialized constant i8 undef, section "air.fc_initializer", align 1
++@_ZL27ANGLEEmulateAlphaToCoverage = internal unnamed_addr addrspace(2) global i8 undef, align 1
++@_Z27ANGLEEmulateAlphaToCoverage.MTL_FC_INIT_4_b = internal unnamed_addr addrspace(2) externally_initialized constant i8 undef, section "air.fc_initializer", align 1
++@_ZL26ANGLEMultisampledRendering = internal unnamed_addr addrspace(2) global i8 undef, align 1
++@_Z26ANGLEMultisampledRendering.MTL_FC_INIT_2_b = internal unnamed_addr addrspace(2) externally_initialized constant i8 undef, section "air.fc_initializer", align 1
++@llvm.compiler.used = appending global [1 x ptr] [ptr addrspacecast (ptr addrspace(2) @__metal_implicit_fc_pred_0 to ptr)], section "llvm.metadata"
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn
++define internal void @_GLOBAL__sub_I_program_source() #0 section "air.static_init" {
++entry:
++  %0 = load i8, ptr addrspace(2) @_Z26ANGLEMultisampledRendering.MTL_FC_INIT_2_b, align 1, !tbaa !31, !range !35
++  store i8 %0, ptr addrspace(2) @_ZL26ANGLEMultisampledRendering, align 1, !tbaa !31
++  %1 = load i8, ptr addrspace(2) @_Z27ANGLEEmulateAlphaToCoverage.MTL_FC_INIT_4_b, align 1, !tbaa !31, !range !35
++  store i8 %1, ptr addrspace(2) @_ZL27ANGLEEmulateAlphaToCoverage, align 1, !tbaa !31
++  %2 = load i8, ptr addrspace(2) @_Z26ANGLEWriteHelperSampleMask.MTL_FC_INIT_5_b, align 1, !tbaa !31, !range !35
++  %tobool.i = icmp ne i8 %0, 0
++  %tobool1.i = icmp ne i8 %2, 0
++  %3 = select i1 %tobool.i, i1 true, i1 %tobool1.i
++  %frombool.i = zext i1 %3 to i8
++  %4 = tail call i8 @air.normalize_function_constant_predicate.i8(i8 %frombool.i) #5
++  store i8 %4, ptr addrspace(2) @__metal_implicit_fc_pred_0, align 1
++  ret void
++}
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare i8 @air.normalize_function_constant_predicate.i8(i8) local_unnamed_addr #1
++
++; Function Attrs: convergent mustprogress nofree nounwind willreturn memory(read)
++define <{ <4 x float>, i32 }> @main0(<2 x float> %ANGLE_fragmentIn.0, ptr addrspace(2) noundef readonly align 4 captures(none) dereferenceable(4) "air-buffer-no-alias" %ANGLE_userUniforms, ptr addrspace(2) noundef readonly align 16 captures(none) dereferenceable(64) "air-buffer-no-alias" %ANGLE_angleUniforms, ptr byval([4 x ptr addrspace(1)]) %ANGLE__1_t_texture, ptr byval([4 x ptr addrspace(2)]) %ANGLE__2_t_sampler, <4 x float> noundef %gl_FragCoord) local_unnamed_addr #2 {
++entry:
++  %ANGLE_textureEnvs = alloca %struct.ANGLE_TextureEnvs, align 8
++  %0 = bitcast ptr %ANGLE_textureEnvs to ptr
++  call void @llvm.lifetime.start.p0(i64 64, ptr nonnull %0) #6
++  %1 = bitcast ptr %ANGLE_textureEnvs to ptr
++  store ptr %ANGLE__1_t_texture, ptr %1, align 8, !tbaa !36
++  %sampler = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 0, i32 1
++  %2 = bitcast ptr %sampler to ptr
++  store ptr %ANGLE__2_t_sampler, ptr %2, align 8, !tbaa !39
++  %arrayidx.i155 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 1
++  %texture14 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 0
++  %3 = bitcast ptr %texture14 to ptr
++  store ptr %arrayidx.i155, ptr %3, align 8, !tbaa !36
++  %arrayidx.i163 = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 1
++  %sampler19 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 1
++  %4 = bitcast ptr %sampler19 to ptr
++  store ptr %arrayidx.i163, ptr %4, align 8, !tbaa !39
++  %arrayidx.i153 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 2
++  %texture24 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 2, i32 0
++  %5 = bitcast ptr %texture24 to ptr
++  store ptr %arrayidx.i153, ptr %5, align 8, !tbaa !36
++  %arrayidx.i161 = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 2
++  %sampler29 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 2, i32 1
++  %6 = bitcast ptr %sampler29 to ptr
++  store ptr %arrayidx.i161, ptr %6, align 8, !tbaa !39
++  %arrayidx.i151 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 3
++  %texture34 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 3, i32 0
++  %7 = bitcast ptr %texture34 to ptr
++  store ptr %arrayidx.i151, ptr %7, align 8, !tbaa !36
++  %arrayidx.i159 = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 3
++  %sampler39 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 3, i32 1
++  %8 = bitcast ptr %sampler39 to ptr
++  store ptr %arrayidx.i159, ptr %8, align 8, !tbaa !39
++  %_ui0.i = getelementptr inbounds %struct.ANGLE_UserUniforms, ptr addrspace(2) %ANGLE_userUniforms, i64 0, i32 0
++  %9 = load float, ptr addrspace(2) %_ui0.i, align 4, !tbaa !40, !alias.scope !43, !noalias !46
++  br label %while.body.i
++
++while.body.i:                                     ; preds = %while.body.i, %entry
++  %_ua.021.i = phi <4 x float> [ zeroinitializer, %entry ], [ %add1.i, %while.body.i ]
++  %_uk.020.i = phi i32 [ 0, %entry ], [ %add.i.i, %while.body.i ]
++  %10 = call reassoc nsz arcp contract afn float @air.convert.f.f32.s.i32(i32 %_uk.020.i) #5
++  %add.i202 = fadd reassoc nsz arcp contract afn float %10, %9
++  %splat.splatinsert.i = insertelement <2 x float> poison, float %10, i64 0
++  %splat.splat.i = shufflevector <2 x float> %splat.splatinsert.i, <2 x float> poison, <2 x i32> zeroinitializer
++  %mul.i203 = fmul reassoc nsz arcp contract afn <2 x float> %splat.splat.i, %ANGLE_fragmentIn.0
++  %call.i = call reassoc nsz arcp contract afn fastcc <4 x float> @_Z3_usR17ANGLE_TextureEnvsfDv2_fDv3_f(ptr noundef nonnull align 8 dereferenceable(64) %ANGLE_textureEnvs, float noundef %add.i202, <2 x float> noundef %mul.i203, <3 x float> noundef splat (float 1.000000e+00)) #7
++  %add1.i = fadd reassoc nsz arcp contract afn <4 x float> %call.i, %_ua.021.i
++  %add.i.i = add nuw nsw i32 %_uk.020.i, 1
++  %exitcond.not.i = icmp eq i32 %add.i.i, 3
++  br i1 %exitcond.not.i, label %_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInRU11MTLconstantK18ANGLE_UserUniformsR17ANGLE_TextureEnvs.exit, label %while.body.i, !llvm.loop !50
++
++_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInRU11MTLconstantK18ANGLE_UserUniformsR17ANGLE_TextureEnvs.exit: ; preds = %while.body.i
++  %agg.tmp.sroa.0.0..sroa_idx.i46.i.i = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 0
++  %agg.tmp.sroa.0.0.copyload.i47.i.i = load ptr addrspace(2), ptr %agg.tmp.sroa.0.0..sroa_idx.i46.i.i, align 8, !tbaa.struct !52
++  %t.i.i.i = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 0
++  %11 = load ptr addrspace(1), ptr %t.i.i.i, align 8, !tbaa !55
++  %12 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %11, ptr addrspace(2) readonly captures(none) %agg.tmp.sroa.0.0.copyload.i47.i.i, <2 x float> %ANGLE_fragmentIn.0, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0) #8
++  %_uc.2.i.i = extractvalue { <4 x float>, i8 } %12, 0
++  %mul7.i = fmul reassoc nsz arcp contract afn <4 x float> %_uc.2.i.i, %add1.i
++  %13 = load i8, ptr addrspace(2) @_ZL26ANGLEMultisampledRendering, align 1, !tbaa !31, !range !35
++  %tobool54.not = icmp eq i8 %13, 0
++  br i1 %tobool54.not, label %if.end100, label %if.then55
++
++if.then55:                                        ; preds = %_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInRU11MTLconstantK18ANGLE_UserUniformsR17ANGLE_TextureEnvs.exit
++  %ANGLE_coverageMask = getelementptr inbounds %struct.ANGLEUniformBlock, ptr addrspace(2) %ANGLE_angleUniforms, i64 0, i32 8
++  %14 = load i32, ptr addrspace(2) %ANGLE_coverageMask, align 4, !tbaa !58, !alias.scope !61, !noalias !62
++  %15 = load i8, ptr addrspace(2) @_ZL27ANGLEEmulateAlphaToCoverage, align 1, !tbaa !31, !range !35
++  %tobool57.not = icmp eq i8 %15, 0
++  br i1 %tobool57.not, label %if.end100, label %if.then58
++
++if.then58:                                        ; preds = %if.then55
++  %ANGLE_misc = getelementptr inbounds %struct.ANGLEUniformBlock, ptr addrspace(2) %ANGLE_angleUniforms, i64 0, i32 3
++  %16 = load i32, ptr addrspace(2) %ANGLE_misc, align 16, !tbaa !63, !alias.scope !61, !noalias !62
++  %17 = and i32 %16, 2097152
++  %tobool61.not = icmp eq i32 %17, 0
++  br i1 %tobool61.not, label %if.end100, label %if.then63
++
++if.then63:                                        ; preds = %if.then58
++  %18 = extractelement <4 x float> %gl_FragCoord, i64 0
++  %19 = call i32 @air.convert.s.i32.f.f32(float %18) #5
++  %20 = extractelement <4 x float> %gl_FragCoord, i64 1
++  %21 = call i32 @air.convert.s.i32.f.f32(float %20) #5
++  %shl.i177 = shl i32 %19, 1
++  %and67 = and i32 %21, 1
++  %sub.i181 = sub i32 %shl.i177, %and67
++  %and69 = and i32 %sub.i181, 3
++  %22 = extractelement <4 x float> %mul7.i, i64 3
++  %23 = call reassoc nsz arcp contract afn float @air.fast_saturate.f32(float %22) #5
++  %mul71 = fmul reassoc nsz arcp contract afn float %23, 5.100000e+02
++  %24 = call reassoc nsz arcp contract afn float @air.fast_clamp.f32(float %mul71, float 0xC1E0000000000000, float 0x41E0000000000000) #5
++  %25 = call i32 @air.convert.s.i32.f.f32(float %24) #5
++  %26 = call i32 @air.get_num_samples.i32(i32 0) #5
++  switch i32 %26, label %sw.epilog [
++    i32 2, label %sw.bb
++    i32 4, label %sw.bb80
++    i32 8, label %sw.bb87
++  ]
++
++sw.bb:                                            ; preds = %if.then63
++  %shl.i175.neg = mul nsw i32 %and69, -64
++  %add.i184 = add i32 %25, 225
++  %sub.i180 = add i32 %add.i184, %shl.i175.neg
++  %shr.i193 = ashr i32 %sub.i180, 8
++  %mul.i = mul nsw i32 %shr.i193, 3
++  %shr.i191 = ashr i32 %mul.i, 1
++  br label %sw.epilog
++
++sw.bb80:                                          ; preds = %if.then63
++  %shl.i173.neg = mul nsw i32 %and69, -32
++  %add.i183 = add i32 %25, 113
++  %sub.i179 = add i32 %add.i183, %shl.i173.neg
++  %27 = lshr i32 %sub.i179, 5
++  %and.i = and i32 %27, 28
++  %shr.i187 = lshr i32 1030416, %and.i
++  %cmp.i = icmp ult i32 %sub.i179, 1024
++  %28 = select i1 %cmp.i, i32 %shr.i187, i32 0
++  br label %sw.epilog
++
++sw.bb87:                                          ; preds = %if.then63
++  %shl.i.neg = mul nsw i32 %and69, -16
++  %add.i = add i32 %25, 57
++  %sub.i = add i32 %add.i, %shl.i.neg
++  %29 = lshr i32 %sub.i, 6
++  %and.i195 = and i32 %29, 31
++  %shl.i196 = shl nsw i32 -1, %and.i195
++  %cmp.i197 = icmp ult i32 %sub.i, 2048
++  %shl.i196.op = xor i32 %shl.i196, -1
++  %neg = select i1 %cmp.i197, i32 %shl.i196.op, i32 -1
++  br label %sw.epilog
++
++sw.epilog:                                        ; preds = %sw.bb87, %sw.bb80, %sw.bb, %if.then63
++  %ANGLE_sbd2.0 = phi i32 [ %25, %if.then63 ], [ %neg, %sw.bb87 ], [ %28, %sw.bb80 ], [ %shr.i191, %sw.bb ]
++  %and94 = and i32 %ANGLE_sbd2.0, %14
++  br label %if.end100
++
++if.end100:                                        ; preds = %sw.epilog, %if.then58, %if.then55, %_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInRU11MTLconstantK18ANGLE_UserUniformsR17ANGLE_TextureEnvs.exit
++  %retval.sroa.4.1 = phi i32 [ -1, %_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInRU11MTLconstantK18ANGLE_UserUniformsR17ANGLE_TextureEnvs.exit ], [ %14, %if.then55 ], [ %14, %if.then58 ], [ %and94, %sw.epilog ]
++  call void @llvm.lifetime.end.p0(i64 64, ptr nonnull %0) #6
++  %30 = insertvalue <{ <4 x float>, i32 }> undef, <4 x float> %mul7.i, 0
++  %31 = insertvalue <{ <4 x float>, i32 }> %30, i32 %retval.sroa.4.1, 1
++  ret <{ <4 x float>, i32 }> %31
++}
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare i32 @air.get_num_samples.i32(i32) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare i32 @air.convert.s.i32.f.f32(float) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare float @air.fast_clamp.f32(float, float, float) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare float @air.fast_saturate.f32(float) local_unnamed_addr #1
++
++; Function Attrs: convergent mustprogress nofree nounwind willreturn memory(argmem: read)
++declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) readonly captures(none), ptr addrspace(2) readonly captures(none), <2 x float>, i1, <2 x i32>, i1, float, float, i32) local_unnamed_addr #3
++
++; Function Attrs: convergent mustprogress nofree nounwind willreturn memory(read)
++define internal fastcc <4 x float> @_Z3_usR17ANGLE_TextureEnvsfDv2_fDv3_f(ptr noundef nonnull readonly align 8 captures(none) dereferenceable(64) %ANGLE_textureEnvs, float noundef %_ui, <2 x float> noundef %_up, <3 x float> noundef %_uw) unnamed_addr #2 {
++entry:
++  %cmp = fcmp reassoc nsz arcp contract afn olt float %_ui, 5.000000e-01
++  br i1 %cmp, label %if.then, label %if.else
++
++if.then:                                          ; preds = %entry
++  %texture.i44 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 0, i32 0
++  %0 = load ptr, ptr %texture.i44, align 8, !tbaa !36
++  %sampler.i45 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 0, i32 1
++  %1 = load ptr, ptr %sampler.i45, align 8, !tbaa !39
++  %agg.tmp.sroa.0.0..sroa_idx.i46 = getelementptr inbounds %"struct.metal::sampler", ptr %1, i64 0, i32 0
++  %agg.tmp.sroa.0.0.copyload.i47 = load ptr addrspace(2), ptr %agg.tmp.sroa.0.0..sroa_idx.i46, align 8, !tbaa.struct !52
++  %t.i = getelementptr inbounds %"struct.metal::texture2d", ptr %0, i64 0, i32 0
++  %2 = load ptr addrspace(1), ptr %t.i, align 8, !tbaa !55
++  %3 = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %2, ptr addrspace(2) readonly captures(none) %agg.tmp.sroa.0.0.copyload.i47, <2 x float> %_up, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0) #8
++  br label %if.end22
++
++if.else:                                          ; preds = %entry
++  %cmp2 = fcmp reassoc nsz arcp contract afn olt float %_ui, 1.500000e+00
++  br i1 %cmp2, label %if.then5, label %if.else9
++
++if.then5:                                         ; preds = %if.else
++  %texture.i39 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 0
++  %4 = load ptr, ptr %texture.i39, align 8, !tbaa !36
++  %sampler.i40 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 1
++  %5 = load ptr, ptr %sampler.i40, align 8, !tbaa !39
++  %agg.tmp.sroa.0.0..sroa_idx.i41 = getelementptr inbounds %"struct.metal::sampler", ptr %5, i64 0, i32 0
++  %agg.tmp.sroa.0.0.copyload.i42 = load ptr addrspace(2), ptr %agg.tmp.sroa.0.0..sroa_idx.i41, align 8, !tbaa.struct !52
++  %t.i49 = getelementptr inbounds %"struct.metal::texture2d", ptr %4, i64 0, i32 0
++  %6 = load ptr addrspace(1), ptr %t.i49, align 8, !tbaa !55
++  %7 = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %6, ptr addrspace(2) readonly captures(none) %agg.tmp.sroa.0.0.copyload.i42, <2 x float> %_up, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0) #8
++  br label %if.end22
++
++if.else9:                                         ; preds = %if.else
++  %cmp10 = fcmp reassoc nsz arcp contract afn olt float %_ui, 2.500000e+00
++  br i1 %cmp10, label %if.then13, label %if.else17
++
++if.then13:                                        ; preds = %if.else9
++  %texture.i34 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 2, i32 0
++  %8 = load ptr, ptr %texture.i34, align 8, !tbaa !36
++  %sampler.i35 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 2, i32 1
++  %9 = load ptr, ptr %sampler.i35, align 8, !tbaa !39
++  %agg.tmp.sroa.0.0..sroa_idx.i36 = getelementptr inbounds %"struct.metal::sampler", ptr %9, i64 0, i32 0
++  %agg.tmp.sroa.0.0.copyload.i37 = load ptr addrspace(2), ptr %agg.tmp.sroa.0.0..sroa_idx.i36, align 8, !tbaa.struct !52
++  %t.i50 = getelementptr inbounds %"struct.metal::texture2d", ptr %8, i64 0, i32 0
++  %10 = load ptr addrspace(1), ptr %t.i50, align 8, !tbaa !55
++  %11 = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %10, ptr addrspace(2) readonly captures(none) %agg.tmp.sroa.0.0.copyload.i37, <2 x float> %_up, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0) #8
++  br label %if.end22
++
++if.else17:                                        ; preds = %if.else9
++  %texture.i = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 3, i32 0
++  %12 = load ptr, ptr %texture.i, align 8, !tbaa !36
++  %sampler.i = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 3, i32 1
++  %13 = load ptr, ptr %sampler.i, align 8, !tbaa !39
++  %agg.tmp.sroa.0.0..sroa_idx.i = getelementptr inbounds %"struct.metal::sampler", ptr %13, i64 0, i32 0
++  %agg.tmp.sroa.0.0.copyload.i = load ptr addrspace(2), ptr %agg.tmp.sroa.0.0..sroa_idx.i, align 8, !tbaa.struct !52
++  %t.i51 = getelementptr inbounds %"struct.metal::texture2d", ptr %12, i64 0, i32 0
++  %14 = load ptr addrspace(1), ptr %t.i51, align 8, !tbaa !55
++  %15 = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %14, ptr addrspace(2) readonly captures(none) %agg.tmp.sroa.0.0.copyload.i, <2 x float> %_up, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0) #8
++  br label %if.end22
++
++if.end22:                                         ; preds = %if.else17, %if.then13, %if.then5, %if.then
++  %.pn59 = phi { <4 x float>, i8 } [ %3, %if.then ], [ %7, %if.then5 ], [ %11, %if.then13 ], [ %15, %if.else17 ]
++  %_uc.2 = extractvalue { <4 x float>, i8 } %.pn59, 0
++  %16 = shufflevector <4 x float> %_uc.2, <4 x float> poison, <3 x i32> <i32 0, i32 1, i32 2>
++  %mul = fmul reassoc nsz arcp contract afn <3 x float> %16, %_uw
++  %17 = shufflevector <3 x float> %mul, <3 x float> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 poison>
++  %18 = shufflevector <4 x float> %17, <4 x float> %_uc.2, <4 x i32> <i32 0, i32 1, i32 2, i32 7>
++  ret <4 x float> %18
++}
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare float @air.convert.f.f32.s.i32(i32) local_unnamed_addr #1
++
++; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
++declare void @llvm.lifetime.end.p0(i64 immarg, ptr captures(none)) #4
++
++; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
++declare void @llvm.lifetime.start.p0(i64 immarg, ptr captures(none)) #4
++
++attributes #0 = { mustprogress nofree nosync nounwind willreturn "approx-func-fp-math"="true" "frame-pointer"="all" "min-legal-vector-width"="0" "no-builtins" "no-signed-zeros-fp-math"="true" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "unsafe-fp-math"="true" }
++attributes #1 = { mustprogress nofree nosync nounwind willreturn memory(none) }
++attributes #2 = { convergent mustprogress nofree nounwind willreturn memory(read) "approx-func-fp-math"="true" "frame-pointer"="all" "min-legal-vector-width"="128" "no-builtins" "no-signed-zeros-fp-math"="true" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "unsafe-fp-math"="true" }
++attributes #3 = { convergent mustprogress nofree nounwind willreturn memory(argmem: read) }
++attributes #4 = { nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
++attributes #5 = { nounwind willreturn memory(none) }
++attributes #6 = { nounwind }
++attributes #7 = { convergent nobuiltin nounwind "no-builtins" }
++attributes #8 = { convergent nounwind willreturn memory(argmem: read) }
++
++!llvm.module.flags = !{!0, !1, !2, !3, !4, !5, !6, !7}
++!llvm.ident = !{!8}
++!air.version = !{!9}
++!air.language_version = !{!10}
++!air.compile_options = !{!11, !12, !13}
++!air.fragment = !{!14}
++!air.function_constants = !{!28, !29, !30}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 7, !"frame-pointer", i32 2}
++!2 = !{i32 7, !"air.max_device_buffers", i32 31}
++!3 = !{i32 7, !"air.max_constant_buffers", i32 31}
++!4 = !{i32 7, !"air.max_threadgroup_buffers", i32 31}
++!5 = !{i32 7, !"air.max_textures", i32 128}
++!6 = !{i32 7, !"air.max_read_write_textures", i32 8}
++!7 = !{i32 7, !"air.max_samplers", i32 16}
++!8 = !{!"Apple metal version 32023.886 (metalfe-32023.886.1)"}
++!9 = !{i32 2, i32 8, i32 0}
++!10 = !{!"Metal", i32 4, i32 0, i32 0}
++!11 = !{!"air.compile.denorms_disable"}
++!12 = !{!"air.compile.fast_math_disable"}
++!13 = !{!"air.compile.framebuffer_fetch_enable"}
++!14 = !{ptr @main0, !15, !19}
++!15 = !{!16, !17}
++!16 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"gl_FragColor"}
++!17 = !{!"air.function_constant", !18, !"air.sample_mask", !"air.arg_type_name", !"uint", !"air.arg_name", !"ANGLE_metal_SampleMask"}
++!18 = !{ptr addrspace(2) @__metal_implicit_fc_pred_0, !"bool", !"ANGLESampleMaskWriteEnabled"}
++!19 = !{!20, !21, !23, !25, !26, !27}
++!20 = !{i32 0, !"air.fragment_input", !"generated(4_uuvDv2_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float2", !"air.arg_name", !"_uuv"}
++!21 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 19, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !22, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"ANGLE_UserUniforms", !"air.arg_name", !"ANGLE_userUniforms"}
++!22 = !{i32 0, i32 4, i32 0, !"float", !"_ui0"}
++!23 = !{i32 2, !"air.buffer", !"air.buffer_size", i32 64, !"air.location_index", i32 17, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !24, !"air.arg_type_size", i32 64, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"ANGLEUniformBlock", !"air.arg_name", !"ANGLE_angleUniforms"}
++!24 = !{i32 0, i32 8, i32 0, !"float2", !"ANGLE_depthRange", i32 8, i32 4, i32 0, !"uint", !"ANGLE_renderArea", i32 12, i32 4, i32 0, !"uint", !"ANGLE_flipXY", i32 16, i32 4, i32 0, !"uint", !"ANGLE_misc", i32 20, i32 4, i32 0, !"int", !"ANGLE_baseInstance", i32 24, i32 8, i32 0, !"uint2", !"ANGLE_acbBufferOffsets", i32 32, i32 16, i32 0, !"int4", !"ANGLE_xfbBufferOffsets", i32 48, i32 4, i32 0, !"int", !"ANGLE_xfbVerticesPerInstance", i32 52, i32 4, i32 0, !"uint", !"ANGLE_coverageMask", i32 56, i32 8, i32 0, !"uint2", !"ANGLE_unused"}
++!25 = !{i32 3, !"air.texture", !"air.location_index", i32 0, i32 4, !"air.sample", !"air.arg_type_name", !"array<texture2d<float, sample>, 4>", !"air.arg_name", !"ANGLE__1_t_texture"}
++!26 = !{i32 4, !"air.sampler", !"air.location_index", i32 0, i32 4, !"air.arg_type_name", !"array<sampler, 4>", !"air.arg_name", !"ANGLE__2_t_sampler"}
++!27 = !{i32 5, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"gl_FragCoord"}
++!28 = !{ptr addrspace(2) @_Z26ANGLEMultisampledRendering.MTL_FC_INIT_2_b, !"bool", !"ANGLEMultisampledRendering", i32 2, i1 true}
++!29 = !{ptr addrspace(2) @_Z27ANGLEEmulateAlphaToCoverage.MTL_FC_INIT_4_b, !"bool", !"ANGLEEmulateAlphaToCoverage", i32 4, i1 true}
++!30 = !{ptr addrspace(2) @_Z26ANGLEWriteHelperSampleMask.MTL_FC_INIT_5_b, !"bool", !"ANGLEWriteHelperSampleMask", i32 5, i1 true}
++!31 = !{!32, !32, i64 0}
++!32 = !{!"bool", !33, i64 0}
++!33 = !{!"omnipotent char", !34, i64 0}
++!34 = !{!"Simple C++ TBAA"}
++!35 = !{i8 0, i8 2}
++!36 = !{!37, !38, i64 0}
++!37 = !{!"_ZTS16ANGLE_TextureEnvIN5metal9texture2dIfLNS0_6accessE0ELNS0_16memory_coherenceE0EvEEE", !38, i64 0, !38, i64 8}
++!38 = !{!"any pointer", !33, i64 0}
++!39 = !{!37, !38, i64 8}
++!40 = !{!41, !42, i64 0}
++!41 = !{!"_ZTS18ANGLE_UserUniforms", !42, i64 0}
++!42 = !{!"float", !33, i64 0}
++!43 = !{!44}
++!44 = distinct !{!44, !45, !"air-alias-scope-arg(1)"}
++!45 = distinct !{!45, !"air-alias-scopes(main0)"}
++!46 = !{!47, !48, !49}
++!47 = distinct !{!47, !45, !"air-alias-scope-arg(2)"}
++!48 = distinct !{!48, !45, !"air-alias-scope-textures"}
++!49 = distinct !{!49, !45, !"air-alias-scope-samplers"}
++!50 = distinct !{!50, !51}
++!51 = !{!"llvm.loop.mustprogress"}
++!52 = !{i64 0, i64 8, !53}
++!53 = !{!54, !54, i64 0}
++!54 = !{!"__metal_sampler_t", !33, i64 0}
++!55 = !{!56, !57, i64 0}
++!56 = !{!"_ZTSN5metal9texture2dIfLNS_6accessE0ELNS_16memory_coherenceE0EvEE", !57, i64 0}
++!57 = !{!"__metal_texture_2d_t", !33, i64 0}
++!58 = !{!59, !60, i64 52}
++!59 = !{!"_ZTS17ANGLEUniformBlock", !33, i64 0, !60, i64 8, !60, i64 12, !60, i64 16, !60, i64 20, !33, i64 24, !33, i64 32, !60, i64 48, !60, i64 52, !33, i64 56}
++!60 = !{!"int", !33, i64 0}
++!61 = !{!47}
++!62 = !{!44, !48, !49}
++!63 = !{!59, !60, i64 16}
+diff --git a/translator/wrapper/tests/fixtures/webgl_texel_fetch_helper.ll b/translator/wrapper/tests/fixtures/webgl_texel_fetch_helper.ll
+new file mode 100644
+index 0000000..d9e7810
+--- /dev/null
++++ b/translator/wrapper/tests/fixtures/webgl_texel_fetch_helper.ll
+@@ -0,0 +1,343 @@
++; ModuleID = 'nvmtl-air'
++source_filename = "main0"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64_v28-apple-macosx26.7.0"
++
++%struct.ANGLE_FragmentOut = type { <4 x float>, i32, [12 x i8] }
++%struct.ANGLE_FragmentIn = type { <2 x float> }
++%struct.ANGLE_TextureEnvs = type { %"struct.metal::array" }
++%"struct.metal::array" = type { [4 x %struct.ANGLE_TextureEnv] }
++%struct.ANGLE_TextureEnv = type { ptr, ptr }
++%struct.ANGLEUniformBlock = type { <2 x float>, i32, i32, i32, i32, <2 x i32>, <4 x i32>, i32, i32, <2 x i32> }
++%"struct.metal::texture2d" = type { ptr addrspace(1) }
++
++@__metal_implicit_fc_pred_0 = internal addrspace(2) global i8 0, align 1
++@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_program_source, ptr null }]
++@_ZL27ANGLEEmulateAlphaToCoverage = internal unnamed_addr addrspace(2) global i8 undef, align 1
++@_Z27ANGLEEmulateAlphaToCoverage.MTL_FC_INIT_4_b = internal unnamed_addr addrspace(2) externally_initialized constant i8 undef, section "air.fc_initializer", align 1
++@_ZL26ANGLEMultisampledRendering = internal unnamed_addr addrspace(2) global i8 undef, align 1
++@_Z26ANGLEMultisampledRendering.MTL_FC_INIT_2_b = internal unnamed_addr addrspace(2) externally_initialized constant i8 undef, section "air.fc_initializer", align 1
++@llvm.compiler.used = appending global [1 x ptr] [ptr addrspacecast (ptr addrspace(2) @__metal_implicit_fc_pred_0 to ptr)], section "llvm.metadata"
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn
++define internal void @_GLOBAL__sub_I_program_source() #0 section "air.static_init" {
++entry:
++  %0 = load i8, ptr addrspace(2) @_Z26ANGLEMultisampledRendering.MTL_FC_INIT_2_b, align 1, !tbaa !28, !range !32
++  store i8 %0, ptr addrspace(2) @_ZL26ANGLEMultisampledRendering, align 1, !tbaa !28
++  %1 = load i8, ptr addrspace(2) @_Z27ANGLEEmulateAlphaToCoverage.MTL_FC_INIT_4_b, align 1, !tbaa !28, !range !32
++  store i8 %1, ptr addrspace(2) @_ZL27ANGLEEmulateAlphaToCoverage, align 1, !tbaa !28
++  %2 = tail call i8 @air.normalize_function_constant_predicate.i8(i8 %0) #7
++  store i8 %2, ptr addrspace(2) @__metal_implicit_fc_pred_0, align 1
++  ret void
++}
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare i8 @air.normalize_function_constant_predicate.i8(i8) local_unnamed_addr #1
++
++; Function Attrs: convergent mustprogress nofree nounwind
++define <{ <4 x float>, i32 }> @main0(<2 x float> %ANGLE_fragmentIn.0, ptr addrspace(2) noundef readonly align 16 captures(none) dereferenceable(64) "air-buffer-no-alias" %ANGLE_angleUniforms, ptr byval([4 x ptr addrspace(1)]) %ANGLE__1_t_texture, ptr byval([4 x ptr addrspace(2)]) %ANGLE__2_t_sampler, <4 x float> noundef %gl_FragCoord) local_unnamed_addr #2 {
++entry:
++  %retval = alloca %struct.ANGLE_FragmentOut, align 16
++  %ANGLE_fragmentIn = alloca %struct.ANGLE_FragmentIn, align 8
++  %ANGLE_textureEnvs = alloca %struct.ANGLE_TextureEnvs, align 8
++  %_uuv = getelementptr inbounds %struct.ANGLE_FragmentIn, ptr %ANGLE_fragmentIn, i64 0, i32 0
++  store <2 x float> %ANGLE_fragmentIn.0, ptr %_uuv, align 8, !tbaa !33
++  %0 = bitcast ptr %ANGLE_textureEnvs to ptr
++  call void @llvm.lifetime.start.p0(i64 64, ptr nonnull %0) #8
++  %1 = bitcast ptr %ANGLE_textureEnvs to ptr
++  store ptr %ANGLE__1_t_texture, ptr %1, align 8, !tbaa !34
++  %sampler = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 0, i32 1
++  %2 = bitcast ptr %sampler to ptr
++  store ptr %ANGLE__2_t_sampler, ptr %2, align 8, !tbaa !37
++  %arrayidx.i148 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 1
++  %texture14 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 0
++  %3 = bitcast ptr %texture14 to ptr
++  store ptr %arrayidx.i148, ptr %3, align 8, !tbaa !34
++  %arrayidx.i156 = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 1
++  %sampler19 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 1
++  %4 = bitcast ptr %sampler19 to ptr
++  store ptr %arrayidx.i156, ptr %4, align 8, !tbaa !37
++  %arrayidx.i146 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 2
++  %texture24 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 2, i32 0
++  %5 = bitcast ptr %texture24 to ptr
++  store ptr %arrayidx.i146, ptr %5, align 8, !tbaa !34
++  %arrayidx.i154 = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 2
++  %sampler29 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 2, i32 1
++  %6 = bitcast ptr %sampler29 to ptr
++  store ptr %arrayidx.i154, ptr %6, align 8, !tbaa !37
++  %arrayidx.i144 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %ANGLE__1_t_texture, i64 0, i64 3
++  %texture34 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 3, i32 0
++  %7 = bitcast ptr %texture34 to ptr
++  store ptr %arrayidx.i144, ptr %7, align 8, !tbaa !34
++  %arrayidx.i152 = getelementptr inbounds [4 x ptr addrspace(2)], ptr %ANGLE__2_t_sampler, i64 0, i64 3
++  %sampler39 = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 3, i32 1
++  %8 = bitcast ptr %sampler39 to ptr
++  store ptr %arrayidx.i152, ptr %8, align 8, !tbaa !37
++  call fastcc void @_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInR17ANGLE_TextureEnvs(ptr noundef nonnull align 16 dereferenceable(32) %retval, ptr noundef nonnull align 8 dereferenceable(8) %ANGLE_fragmentIn, ptr noundef nonnull align 8 dereferenceable(64) %ANGLE_textureEnvs) #9
++  %9 = load i8, ptr addrspace(2) @_ZL26ANGLEMultisampledRendering, align 1, !tbaa !28, !range !32
++  %tobool.not = icmp eq i8 %9, 0
++  br i1 %tobool.not, label %entry.if.end93_crit_edge, label %if.then
++
++entry.if.end93_crit_edge:                         ; preds = %entry
++  %ANGLE_metal_SampleMask95.phi.trans.insert = getelementptr inbounds %struct.ANGLE_FragmentOut, ptr %retval, i64 0, i32 1
++  %.pre = load i32, ptr %ANGLE_metal_SampleMask95.phi.trans.insert, align 16, !tbaa !38
++  br label %if.end93
++
++if.then:                                          ; preds = %entry
++  %ANGLE_coverageMask = getelementptr inbounds %struct.ANGLEUniformBlock, ptr addrspace(2) %ANGLE_angleUniforms, i64 0, i32 8
++  %10 = load i32, ptr addrspace(2) %ANGLE_coverageMask, align 4, !tbaa !41, !alias.scope !43, !noalias !46
++  %ANGLE_metal_SampleMask = getelementptr inbounds %struct.ANGLE_FragmentOut, ptr %retval, i64 0, i32 1
++  %11 = load i8, ptr addrspace(2) @_ZL27ANGLEEmulateAlphaToCoverage, align 1, !tbaa !28, !range !32
++  %tobool54.not = icmp eq i8 %11, 0
++  br i1 %tobool54.not, label %if.end93, label %if.then55
++
++if.then55:                                        ; preds = %if.then
++  %ANGLE_misc = getelementptr inbounds %struct.ANGLEUniformBlock, ptr addrspace(2) %ANGLE_angleUniforms, i64 0, i32 3
++  %12 = load i32, ptr addrspace(2) %ANGLE_misc, align 16, !tbaa !49, !alias.scope !43, !noalias !46
++  %13 = and i32 %12, 2097152
++  %tobool58.not = icmp eq i32 %13, 0
++  br i1 %tobool58.not, label %if.end93, label %if.then60
++
++if.then60:                                        ; preds = %if.then55
++  %14 = extractelement <4 x float> %gl_FragCoord, i64 0
++  %15 = call i32 @air.convert.s.i32.f.f32(float %14) #7
++  %16 = extractelement <4 x float> %gl_FragCoord, i64 1
++  %17 = call i32 @air.convert.s.i32.f.f32(float %16) #7
++  %shl.i170 = shl i32 %15, 1
++  %and62 = and i32 %17, 1
++  %sub.i174 = sub i32 %shl.i170, %and62
++  %and64 = and i32 %sub.i174, 3
++  %_uo = getelementptr inbounds %struct.ANGLE_FragmentOut, ptr %retval, i64 0, i32 0
++  %18 = load <4 x float>, ptr %_uo, align 16
++  %19 = extractelement <4 x float> %18, i64 3
++  %20 = call reassoc nsz arcp contract afn float @air.fast_saturate.f32(float %19) #7
++  %mul66 = fmul reassoc nsz arcp contract afn float %20, 5.100000e+02
++  %21 = call reassoc nsz arcp contract afn float @air.fast_clamp.f32(float %mul66, float 0xC1E0000000000000, float 0x41E0000000000000) #7
++  %22 = call i32 @air.convert.s.i32.f.f32(float %21) #7
++  %23 = call i32 @air.get_num_samples.i32(i32 0) #7
++  switch i32 %23, label %sw.epilog [
++    i32 2, label %sw.bb
++    i32 4, label %sw.bb75
++    i32 8, label %sw.bb82
++  ]
++
++sw.bb:                                            ; preds = %if.then60
++  %shl.i168.neg = mul nsw i32 %and64, -64
++  %add.i177 = add i32 %22, 225
++  %sub.i173 = add i32 %add.i177, %shl.i168.neg
++  %shr.i186 = ashr i32 %sub.i173, 8
++  %mul.i = mul nsw i32 %shr.i186, 3
++  %shr.i184 = ashr i32 %mul.i, 1
++  br label %sw.epilog
++
++sw.bb75:                                          ; preds = %if.then60
++  %shl.i166.neg = mul nsw i32 %and64, -32
++  %add.i176 = add i32 %22, 113
++  %sub.i172 = add i32 %add.i176, %shl.i166.neg
++  %24 = lshr i32 %sub.i172, 5
++  %and.i = and i32 %24, 28
++  %shr.i180 = lshr i32 1030416, %and.i
++  %cmp.i = icmp ult i32 %sub.i172, 1024
++  %25 = select i1 %cmp.i, i32 %shr.i180, i32 0
++  br label %sw.epilog
++
++sw.bb82:                                          ; preds = %if.then60
++  %shl.i.neg = mul nsw i32 %and64, -16
++  %add.i = add i32 %22, 57
++  %sub.i = add i32 %add.i, %shl.i.neg
++  %26 = lshr i32 %sub.i, 6
++  %and.i188 = and i32 %26, 31
++  %shl.i189 = shl nsw i32 -1, %and.i188
++  %cmp.i190 = icmp ult i32 %sub.i, 2048
++  %shl.i189.op = xor i32 %shl.i189, -1
++  %neg = select i1 %cmp.i190, i32 %shl.i189.op, i32 -1
++  br label %sw.epilog
++
++sw.epilog:                                        ; preds = %sw.bb82, %sw.bb75, %sw.bb, %if.then60
++  %ANGLE_sbcf.0 = phi i32 [ %22, %if.then60 ], [ %neg, %sw.bb82 ], [ %25, %sw.bb75 ], [ %shr.i184, %sw.bb ]
++  %and89 = and i32 %ANGLE_sbcf.0, %10
++  store i32 %and89, ptr %ANGLE_metal_SampleMask, align 16, !tbaa !38
++  br label %if.end93
++
++if.end93:                                         ; preds = %sw.epilog, %if.then55, %if.then, %entry.if.end93_crit_edge
++  %27 = phi i32 [ %.pre, %entry.if.end93_crit_edge ], [ %and89, %sw.epilog ], [ %10, %if.then55 ], [ %10, %if.then ]
++  call void @llvm.lifetime.end.p0(i64 64, ptr nonnull %0) #8
++  %_uo94 = getelementptr inbounds %struct.ANGLE_FragmentOut, ptr %retval, i64 0, i32 0
++  %28 = load <4 x float>, ptr %_uo94, align 16, !tbaa !33
++  %29 = insertvalue <{ <4 x float>, i32 }> undef, <4 x float> %28, 0
++  %30 = insertvalue <{ <4 x float>, i32 }> %29, i32 %27, 1
++  ret <{ <4 x float>, i32 }> %30
++}
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare i32 @air.get_num_samples.i32(i32) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare i32 @air.convert.s.i32.f.f32(float) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare float @air.fast_clamp.f32(float, float, float) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare float @air.fast_saturate.f32(float) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nounwind
++define internal fastcc void @_Z13ANGLE__0_mainR17ANGLE_FragmentOutR16ANGLE_FragmentInR17ANGLE_TextureEnvs(ptr noundef nonnull writeonly align 16 captures(none) dereferenceable(32) %ANGLE_fragmentOut, ptr noundef nonnull readonly align 8 captures(none) dereferenceable(8) %ANGLE_fragmentIn, ptr noundef nonnull readonly align 8 captures(none) dereferenceable(64) %ANGLE_textureEnvs) unnamed_addr #3 {
++entry:
++  %_uo = getelementptr inbounds %struct.ANGLE_FragmentOut, ptr %ANGLE_fragmentOut, i64 0, i32 0
++  store <4 x float> zeroinitializer, ptr %_uo, align 16, !tbaa !33
++  %_uuv = getelementptr inbounds %struct.ANGLE_FragmentIn, ptr %ANGLE_fragmentIn, i64 0, i32 0
++  %0 = load <2 x float>, ptr %_uuv, align 8, !tbaa !33
++  %mul = fmul reassoc nsz arcp contract afn <2 x float> %0, splat (float 8.000000e+00)
++  %1 = tail call reassoc nsz arcp contract afn <2 x float> @air.fast_clamp.v2f32(<2 x float> %mul, <2 x float> splat (float 0xC1E0000000000000), <2 x float> splat (float 0x41E0000000000000)) #7
++  %2 = tail call <2 x i32> @air.convert.s.v2i32.f.v2f32(<2 x float> %1) #7
++  %agg.tmp.sroa.0.0..sroa_idx = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 0, i32 0
++  %agg.tmp.sroa.0.0.copyload = load ptr, ptr %agg.tmp.sroa.0.0..sroa_idx, align 8, !tbaa.struct !50
++  %t.i.i = getelementptr inbounds %"struct.metal::texture2d", ptr %agg.tmp.sroa.0.0.copyload, i64 0, i32 0
++  %3 = load ptr addrspace(1), ptr %t.i.i, align 8, !tbaa !52
++  %4 = tail call i32 @air.get_width_texture_2d(ptr addrspace(1) readonly captures(none) %3, i32 0) #10
++  %vecinit.i.i = insertelement <2 x i32> undef, i32 %4, i64 0
++  %5 = tail call i32 @air.get_height_texture_2d(ptr addrspace(1) readonly captures(none) %3, i32 0) #10
++  %vecinit3.i.i = insertelement <2 x i32> %vecinit.i.i, i32 %5, i64 1
++  %sub.i.i = add <2 x i32> %vecinit3.i.i, splat (i32 -1)
++  %6 = tail call ptr addrspace(2) @air.get_read_sampler() #11
++  %agg.tmp8.sroa.0.0..sroa_idx = getelementptr inbounds %struct.ANGLE_TextureEnvs, ptr %ANGLE_textureEnvs, i64 0, i32 0, i32 0, i64 1, i32 0
++  %agg.tmp8.sroa.0.0.copyload = load ptr, ptr %agg.tmp8.sroa.0.0..sroa_idx, align 8, !tbaa.struct !50
++  %t.i.i41 = getelementptr inbounds %"struct.metal::texture2d", ptr %agg.tmp8.sroa.0.0.copyload, i64 0, i32 0
++  %7 = load ptr addrspace(1), ptr %t.i.i41, align 8, !tbaa !52
++  %8 = tail call i32 @air.get_width_texture_2d(ptr addrspace(1) readonly captures(none) %7, i32 0) #10
++  %vecinit.i.i42 = insertelement <2 x i32> undef, i32 %8, i64 0
++  %9 = tail call i32 @air.get_height_texture_2d(ptr addrspace(1) readonly captures(none) %7, i32 0) #10
++  %vecinit3.i.i43 = insertelement <2 x i32> %vecinit.i.i42, i32 %9, i64 1
++  %sub.i.i44 = add <2 x i32> %vecinit3.i.i43, splat (i32 -1)
++  br label %while.body
++
++while.body:                                       ; preds = %while.body, %entry
++  %_ua.046 = phi <4 x float> [ zeroinitializer, %entry ], [ %add12, %while.body ]
++  %_ui.045 = phi i32 [ 0, %entry ], [ %add.i, %while.body ]
++  %splat.splatinsert.i36 = insertelement <2 x i32> poison, i32 %_ui.045, i64 0
++  %splat.splat.i37 = shufflevector <2 x i32> %splat.splatinsert.i36, <2 x i32> poison, <2 x i32> zeroinitializer
++  %add.i38 = add <2 x i32> %splat.splat.i37, %2
++  %10 = tail call <2 x i32> @air.clamp.s.v2i32(<2 x i32> %add.i38, <2 x i32> zeroinitializer, <2 x i32> %sub.i.i) #7
++  %11 = tail call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %3, ptr addrspace(2) %6, <2 x i32> %10, <2 x i32> zeroinitializer, i32 0, i32 0) #10
++  %12 = extractvalue { <4 x float>, i8 } %11, 0
++  %add = fadd reassoc nsz arcp contract afn <4 x float> %12, %_ua.046
++  %sub.i = sub <2 x i32> %2, %splat.splat.i37
++  %13 = tail call <2 x i32> @air.clamp.s.v2i32(<2 x i32> %sub.i, <2 x i32> zeroinitializer, <2 x i32> %sub.i.i44) #7
++  %14 = tail call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %7, ptr addrspace(2) %6, <2 x i32> %13, <2 x i32> zeroinitializer, i32 0, i32 0) #10
++  %15 = extractvalue { <4 x float>, i8 } %14, 0
++  %add12 = fadd reassoc nsz arcp contract afn <4 x float> %add, %15
++  %add.i = add nuw nsw i32 %_ui.045, 1
++  %exitcond.not = icmp eq i32 %add.i, 3
++  br i1 %exitcond.not, label %while.end, label %while.body, !llvm.loop !55
++
++while.end:                                        ; preds = %while.body
++  store <4 x float> %add12, ptr %_uo, align 16, !tbaa !33
++  ret void
++}
++
++; Function Attrs: mustprogress nofree nounwind willreturn memory(argmem: read)
++declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) readonly captures(none), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32) local_unnamed_addr #4
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare <2 x i32> @air.clamp.s.v2i32(<2 x i32>, <2 x i32>, <2 x i32>) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nounwind willreturn memory(argmem: read)
++declare i32 @air.get_height_texture_2d(ptr addrspace(1) readonly captures(none), i32) local_unnamed_addr #4
++
++; Function Attrs: mustprogress nofree nounwind willreturn memory(argmem: read)
++declare i32 @air.get_width_texture_2d(ptr addrspace(1) readonly captures(none), i32) local_unnamed_addr #4
++
++; Function Attrs: mustprogress nofree nounwind willreturn memory(inaccessiblemem: read)
++declare ptr addrspace(2) @air.get_read_sampler() local_unnamed_addr #5
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare <2 x i32> @air.convert.s.v2i32.f.v2f32(<2 x float>) local_unnamed_addr #1
++
++; Function Attrs: mustprogress nofree nosync nounwind willreturn memory(none)
++declare <2 x float> @air.fast_clamp.v2f32(<2 x float>, <2 x float>, <2 x float>) local_unnamed_addr #1
++
++; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
++declare void @llvm.lifetime.end.p0(i64 immarg, ptr captures(none)) #6
++
++; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
++declare void @llvm.lifetime.start.p0(i64 immarg, ptr captures(none)) #6
++
++attributes #0 = { mustprogress nofree nosync nounwind willreturn "approx-func-fp-math"="true" "frame-pointer"="all" "min-legal-vector-width"="0" "no-builtins" "no-signed-zeros-fp-math"="true" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "unsafe-fp-math"="true" }
++attributes #1 = { mustprogress nofree nosync nounwind willreturn memory(none) }
++attributes #2 = { convergent mustprogress nofree nounwind "approx-func-fp-math"="true" "frame-pointer"="all" "min-legal-vector-width"="128" "no-builtins" "no-signed-zeros-fp-math"="true" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "unsafe-fp-math"="true" }
++attributes #3 = { mustprogress nofree nounwind "approx-func-fp-math"="true" "frame-pointer"="all" "min-legal-vector-width"="128" "no-builtins" "no-signed-zeros-fp-math"="true" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "unsafe-fp-math"="true" }
++attributes #4 = { mustprogress nofree nounwind willreturn memory(argmem: read) }
++attributes #5 = { mustprogress nofree nounwind willreturn memory(inaccessiblemem: read) }
++attributes #6 = { nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
++attributes #7 = { nounwind willreturn memory(none) }
++attributes #8 = { nounwind }
++attributes #9 = { nobuiltin "no-builtins" }
++attributes #10 = { nounwind willreturn memory(argmem: read) }
++attributes #11 = { nounwind willreturn memory(inaccessiblemem: read) }
++
++!llvm.module.flags = !{!0, !1, !2, !3, !4, !5, !6, !7}
++!llvm.ident = !{!8}
++!air.version = !{!9}
++!air.language_version = !{!10}
++!air.compile_options = !{!11, !12, !13}
++!air.fragment = !{!14}
++!air.function_constants = !{!26, !27}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 7, !"frame-pointer", i32 2}
++!2 = !{i32 7, !"air.max_device_buffers", i32 31}
++!3 = !{i32 7, !"air.max_constant_buffers", i32 31}
++!4 = !{i32 7, !"air.max_threadgroup_buffers", i32 31}
++!5 = !{i32 7, !"air.max_textures", i32 128}
++!6 = !{i32 7, !"air.max_read_write_textures", i32 8}
++!7 = !{i32 7, !"air.max_samplers", i32 16}
++!8 = !{!"Apple metal version 32023.886 (metalfe-32023.886.1)"}
++!9 = !{i32 2, i32 8, i32 0}
++!10 = !{!"Metal", i32 4, i32 0, i32 0}
++!11 = !{!"air.compile.denorms_disable"}
++!12 = !{!"air.compile.fast_math_disable"}
++!13 = !{!"air.compile.framebuffer_fetch_enable"}
++!14 = !{ptr @main0, !15, !19}
++!15 = !{!16, !17}
++!16 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"_uo"}
++!17 = !{!"air.function_constant", !18, !"air.sample_mask", !"air.arg_type_name", !"uint", !"air.arg_name", !"ANGLE_metal_SampleMask"}
++!18 = !{ptr addrspace(2) @__metal_implicit_fc_pred_0, !"bool", !"ANGLESampleMaskWriteEnabled"}
++!19 = !{!20, !21, !23, !24, !25}
++!20 = !{i32 0, !"air.fragment_input", !"generated(4_uuvDv2_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float2", !"air.arg_name", !"_uuv"}
++!21 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 64, !"air.location_index", i32 17, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !22, !"air.arg_type_size", i32 64, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"ANGLEUniformBlock", !"air.arg_name", !"ANGLE_angleUniforms"}
++!22 = !{i32 0, i32 8, i32 0, !"float2", !"ANGLE_depthRange", i32 8, i32 4, i32 0, !"uint", !"ANGLE_renderArea", i32 12, i32 4, i32 0, !"uint", !"ANGLE_flipXY", i32 16, i32 4, i32 0, !"uint", !"ANGLE_misc", i32 20, i32 4, i32 0, !"int", !"ANGLE_baseInstance", i32 24, i32 8, i32 0, !"uint2", !"ANGLE_acbBufferOffsets", i32 32, i32 16, i32 0, !"int4", !"ANGLE_xfbBufferOffsets", i32 48, i32 4, i32 0, !"int", !"ANGLE_xfbVerticesPerInstance", i32 52, i32 4, i32 0, !"uint", !"ANGLE_coverageMask", i32 56, i32 8, i32 0, !"uint2", !"ANGLE_unused"}
++!23 = !{i32 2, !"air.texture", !"air.location_index", i32 0, i32 4, !"air.sample", !"air.arg_type_name", !"array<texture2d<float, sample>, 4>", !"air.arg_name", !"ANGLE__1_t_texture"}
++!24 = !{i32 3, !"air.sampler", !"air.location_index", i32 0, i32 4, !"air.arg_type_name", !"array<sampler, 4>", !"air.arg_name", !"ANGLE__2_t_sampler"}
++!25 = !{i32 4, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"gl_FragCoord"}
++!26 = !{ptr addrspace(2) @_Z26ANGLEMultisampledRendering.MTL_FC_INIT_2_b, !"bool", !"ANGLEMultisampledRendering", i32 2, i1 true}
++!27 = !{ptr addrspace(2) @_Z27ANGLEEmulateAlphaToCoverage.MTL_FC_INIT_4_b, !"bool", !"ANGLEEmulateAlphaToCoverage", i32 4, i1 true}
++!28 = !{!29, !29, i64 0}
++!29 = !{!"bool", !30, i64 0}
++!30 = !{!"omnipotent char", !31, i64 0}
++!31 = !{!"Simple C++ TBAA"}
++!32 = !{i8 0, i8 2}
++!33 = !{!30, !30, i64 0}
++!34 = !{!35, !36, i64 0}
++!35 = !{!"_ZTS16ANGLE_TextureEnvIN5metal9texture2dIfLNS0_6accessE0ELNS0_16memory_coherenceE0EvEEE", !36, i64 0, !36, i64 8}
++!36 = !{!"any pointer", !30, i64 0}
++!37 = !{!35, !36, i64 8}
++!38 = !{!39, !40, i64 16}
++!39 = !{!"_ZTS17ANGLE_FragmentOut", !30, i64 0, !40, i64 16}
++!40 = !{!"int", !30, i64 0}
++!41 = !{!42, !40, i64 52}
++!42 = !{!"_ZTS17ANGLEUniformBlock", !30, i64 0, !40, i64 8, !40, i64 12, !40, i64 16, !40, i64 20, !30, i64 24, !30, i64 32, !40, i64 48, !40, i64 52, !30, i64 56}
++!43 = !{!44}
++!44 = distinct !{!44, !45, !"air-alias-scope-arg(1)"}
++!45 = distinct !{!45, !"air-alias-scopes(main0)"}
++!46 = !{!47, !48}
++!47 = distinct !{!47, !45, !"air-alias-scope-textures"}
++!48 = distinct !{!48, !45, !"air-alias-scope-samplers"}
++!49 = !{!42, !40, i64 16}
++!50 = !{i64 0, i64 8, !51, i64 8, i64 8, !51}
++!51 = !{!36, !36, i64 0}
++!52 = !{!53, !54, i64 0}
++!53 = !{!"_ZTSN5metal9texture2dIfLNS_6accessE0ELNS_16memory_coherenceE0EvEE", !54, i64 0}
++!54 = !{!"__metal_texture_2d_t", !30, i64 0}
++!55 = distinct !{!55, !56}
++!56 = !{!"llvm.loop.mustprogress"}
