@@ -13,7 +13,7 @@ int main(int c,char**v){@autoreleasepool{ setvbuf(stdout,0,_IONBF,0); outd=@(v[2
  id<MTLDevice> d=MTLCreateSystemDefaultDevice(); printf("device %s\n",d.name.UTF8String); if(!d) return 2;
  Class k=object_getClass(d); Method m=class_getInstanceMethod(k,@selector(newLibraryWithSource:options:error:)); if(m) o1=(void*)method_setImplementation(m,(IMP)h1);
  m=class_getInstanceMethod(k,@selector(newLibraryWithSource:options:completionHandler:)); if(m) o2=(void*)method_setImplementation(m,(IMP)h2);
- NSString *L=@(v[1]); m=class_getInstanceMethod(k,@selector(supportsFamily:)); if(m) method_setImplementation(m,imp_implementationWithBlock(^BOOL(id s,long f){BOOL r=f==2001||f==2002||f==3001||f==3002; printf("family %ld -> %d\n",f,r); return r;}));
+ NSString *L=@(v[1]); m=class_getInstanceMethod(k,@selector(supportsFamily:)); if(m) method_setImplementation(m,imp_implementationWithBlock(^BOOL(id s,long f){BOOL r=f==2001||f==2002||f==3001||f==3002; return r;}));
  for(NSString*q in @[@"supportsFeatureSet:"]){ m=class_getInstanceMethod(k,NSSelectorFromString(q)); if(m) method_setImplementation(m,imp_implementationWithBlock(^BOOL(id s,long f){printf("featureset %ld\n",f);return f>=10000&&f<10010;})); }
  void*g=dlopen(L.UTF8String,RTLD_NOW|RTLD_GLOBAL); if(!g){puts(dlerror());return 3;}
 #define G(r,n,...) r(*n)(__VA_ARGS__)=dlsym(g,#n); if(!n) n=dlsym(g,"E" #n); if(!n) printf("no " #n "\n");
