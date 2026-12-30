@@ -87,7 +87,7 @@ tes() {
   mode() { [ -z "$HC0" ] || sysctl debug.hc_mode="$1" >/dev/null 2>&1; }
   back() { trap clean EXIT; trap - INT TERM HUP; live "$LIVE"; mode "$HC0"; sysctl debug.itlwm_bye=7 >/dev/null 2>&1; [ -z "$CAF" ] || kill "$CAF" 2>/dev/null; CAF=; chown "$U" "$O" 2>/dev/null; }
   trap 'back; clean' EXIT; trap 'echo; echo "Dihentikan. Semua setelan sudah kembali."; exit 1' INT TERM HUP
-  { date; echo "macOS $(sw_vers -productVersion) | xegfx $(cat "$X/XeGfx-G15/t14/build" 2>/dev/null) loose=$(get debug.xegfx_vm_loose) | wifi $(get debug.itlwm_bye) | hc $HC0 | xe-live $LIVE | $(pmset -g batt | tail -1)"; echo "args: $(get kern.bootargs)"; echo "paling sibuk:"; ps -Ao pcpu=,comm= -r | head -4; } >"$O"
+  { date; echo "macOS $(sw_vers -productVersion) | xegfx $(cat "$X/XeGfx-G15/t14/build" 2>/dev/null) loose=$(get debug.xegfx_vm_loose) | wifi $(get debug.itlwm_bye) | hc $HC0 | xe-live $LIVE | $(pmset -g batt | tail -1)"; echo "args: $(get kern.bootargs)"; echo "paling sibuk:"; ps -Ao pcpu=,comm= -r 2>/dev/null | head -4; } >"$O"
 
   echo; echo "BAGIAN 1 dari 3: animasi, sekitar 2 menit. Jangan sentuh laptopnya."
   if [ "$(as "$A/gerak" motion 2>/dev/null)" = on ]; then

@@ -12,7 +12,7 @@ fresh; c0=$(h "$M/EFI/OC/config.plist"); a0=$(args "$M/EFI/OC/config.plist"); o=
 a1=$(args "$M/EFI/OC/config.plist"); [ "$(echo " $a0 " | sed 's/ -v / /; s/ ctrsmt=off / /; s/^ //; s/ $//')" = "$a1" ]; ok $? "cuma -v dan ctrsmt=off yang hilang"; echo "     $a1"
 [ "$(h "$M/EFI/OC/config-sebelum-mulus.plist")" = "$c0" ]; ok $? "cadangan config sama persis"; "$P/ocvalidate" "$M/EFI/OC/config.plist" | tail -3
 o=$(go pasang); echo "$o" | grep -q SELESAI && [ "$(h "$M/EFI/OC/config-sebelum-mulus.plist")" = "$c0" ]; ok $? "pasang dua kali: cadangannya tetap yang asli"
-o=$(go balik); echo "$o" | grep -q SELESAI && [ "$(h "$M/EFI/OC/config.plist")" = "$c0" ] && [ "$(h "$M/$W/AirportItlwm")" = ab8688febf2ccc78 ] && [ "$(ls "$M/$W" "$M/EFI/OC" | grep -cE 'old|sebelum|tmp')" = 0 ]; ok $? "balik: semuanya seperti semula"
+o=$(go balik); echo "$o" | grep -q SELESAI && [ "$(h "$M/EFI/OC/config.plist")" = "$c0" ] && [ "$(h "$M/$W/AirportItlwm")" = ab8688febf2ccc78 ] && [ -z "$(find "$M" -name '*.old' -o -name '*sebelum*' -o -name '*.tmp')" ]; ok $? "balik: semuanya seperti semula"
 o=$(go balik); echo "$o" | grep -q "Tidak ada"; ok $? "balik lagi: $o"
 no() { local b; b=$(find "$M" -type f -exec shasum {} + | sort | shasum); o=$(go pasang); echo "$o" | grep -q BERHENTI && [ "$(find "$M" -type f -exec shasum {} + | sort | shasum)" = "$b" ]; ok $? "$1: $o"; }
 fresh; echo x >>"$M/$W/AirportItlwm"; no "driver lain"; fresh; echo 100 >$R/free; no "EFI penuh"; fresh; touch "$M/EFI/OC/vault.plist"; no vault; fresh; mv "$M/EFI/OC/config.plist" "$M/x"; no "tanpa config"
