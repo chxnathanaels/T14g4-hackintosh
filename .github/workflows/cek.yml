@@ -4,13 +4,13 @@ permissions: {contents: read}
 jobs:
   cek:
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: |
-          export XG_DIR=$(mktemp -d); for a in cek on cek off cek; do echo "-- $a"; sudo -E bash saklar-app.sh $a; ls "$XG_DIR"; cat "$XG_DIR"/xe-live 2>/dev/null || true; done
-      - run: |
-          python3 -m venv /tmp/v; /tmp/v/bin/pip -q install selenium; (python3 -m http.server 8765 >/dev/null 2>&1 &); sleep 2; sudo safaridriver --enable || true
-          for w in safari chrome; do echo "== $w"; perl -e 'alarm 300; exec @ARGV' /tmp/v/bin/python web.py $w || true; done
-      - uses: actions/upload-artifact@v4
-        with: {name: gambar, path: "*.png", if-no-files-found: ignore}
+          set +e; mkdir -p ~/Downloads; bash pasang-xegfx.sh; echo "== rc $? (no zip)"
+          curl -fsSL -o "$HOME/Downloads/XeGfx-T14 (1).zip" https://github.com/chxnathanaels/T14g4-hackintosh/raw/xegfx-031-out/send/XeGfx-T14.zip
+          bash pasang-xegfx.sh; echo "== rc $? (no Intel GPU: must stop)"; ls -la /Library/GPUBundles ~/Applications; tail -5 ~/Downloads/xegfx-baca.txt
+          # the same with a new driver that passes: must reach the installer, which refuses here because XeGfx is not installed
+          W=$(mktemp -d); ditto -x -k ~/Downloads/XeGfx-T14*.zip $W; A="$W/XeGfx T14.app/Contents/Resources/xe"; printf '#!/bin/bash\necho "  ok palsu" | tee -a "$2"\n' > "$A/rows"; (cd "$A"; find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS); (cd $W; ditto -c -k --keepParent "XeGfx T14.app" ~/Downloads/XeGfx-T14-2.zip)
+          bash pasang-xegfx.sh tes; echo "== rc $? (test only)"; bash pasang-xegfx.sh; echo "== rc $? (installer refuses)"
