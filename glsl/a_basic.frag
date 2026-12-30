@@ -1,0 +1,2 @@
+precision highp float;varying vec2 uv;
+uniform sampler2D t;uniform float b,s,c;void main(){vec4 q=texture2D(t,uv);q.rgb/=max(q.a,1e-4);q.rgb+=b;q.rgb=(q.rgb-.5)*c+.5;float l=dot(q.rgb,vec3(.299,.587,.114));q.rgb=mix(vec3(l),q.rgb,s);gl_FragColor=vec4(clamp(q.rgb,0.,1.)*q.a,q.a);}

@@ -4,9 +4,13 @@ permissions: {contents: read}
 jobs:
   cek:
     runs-on: macos-26-intel
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: |
-          mkdir -p ~/Downloads; D=$(getconf DARWIN_USER_CACHE_DIR)nvmtl-xe/failed-air; mkdir -p "$D"; echo hi > "$D/a b.ll"
-          (sleep 2; logger "NullMoth: tes REFUSED"; perl -e 'kill 11, $$'; echo 'int main(){return *(volatile int*)8;}' | clang -x c - -o /tmp/jatuh; /tmp/jatuh; sleep 6; echo; echo) | bash cek-canva.sh; cat ~/Downloads/canva.txt | cut -c1-220 | head -90; unzip -l ~/Downloads/canva-shader.zip
+          set +e; mkdir out; clang -fobjc-arc -Wno-everything angle.m -o angle -framework Metal -framework Foundation
+          L=$(dirname "$(find "/Applications/Google Chrome.app" -name libGLESv2.dylib | head -1)"); echo "$L"; ls "$L"
+          ./angle "$L" out; ls out | wc -l; xcrun metal --version | head -1
+          for f in out/*.metal; do xcrun metal -std=metal3.0 -c "$f" -o "${f%.metal}.air" 2>&1 | grep error: | head -3; done; ls out | grep -c air$
+      - uses: actions/upload-artifact@v4
+        with: {name: angle, path: out}

@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp sampler3D;in vec2 uv;out vec4 o;
+uniform sampler2D t;float w(float x){x=abs(x);return x<1.?(1.5*x-2.5)*x*x+1.:x<2.?((-.5*x+2.5)*x-4.)*x+2.:0.;}vec4 b(sampler2D s,vec2 p){vec2 z=vec2(textureSize(s,0)),q=p*z-.5,f=fract(q);ivec2 i=ivec2(floor(q));vec4 r=vec4(0);for(int y=-1;y<3;y++)for(int x=-1;x<3;x++)r+=texelFetch(s,clamp(i+ivec2(x,y),ivec2(0),ivec2(z)-1),0)*w(float(x)-f.x)*w(float(y)-f.y);return r;}void main(){o=b(t,uv);if(o.a<.001)discard;}

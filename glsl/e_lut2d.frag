@@ -1,0 +1,2 @@
+precision highp float;varying vec2 uv;
+uniform sampler2D t,lut;uniform float k;vec3 look(sampler2D l,vec3 c){float b=c.b*63.;vec2 q1,q2;q1.y=floor(floor(b)/8.);q1.x=floor(b)-q1.y*8.;q2.y=floor(ceil(b)/8.);q2.x=ceil(b)-q2.y*8.;vec2 a=q1*.125+.5/512.+(.125-1./512.)*c.rg,e=q2*.125+.5/512.+(.125-1./512.)*c.rg;return mix(texture2D(l,a).rgb,texture2D(l,e).rgb,fract(b));}void main(){vec4 c=texture2D(t,uv);if(c.a==0.){gl_FragColor=vec4(1.);return;}gl_FragColor=vec4(mix(c.rgb,look(lut,clamp(c.rgb,0.,1.)),k),c.a);}
