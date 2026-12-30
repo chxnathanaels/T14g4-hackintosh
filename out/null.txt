@@ -1,22 +1,26 @@
-AccelXE uji, mode quick, 2026-12-30 06:53:46 +0000
+AccelXE uji, mode quick, 2026-12-30 07:19:35 +0000
 AccelXE         : Intel(R) Iris(R) Xe Graphics (RPL-U) (NativeXe)
 driver sekarang : Apple Paravirtual device
 komputasi:
-  SALAH  fill             16.311 ms | driver sekarang    0.953 ms (0.06x)  <- 65535 dari 65536 nilai beda
-  SALAH  groups            0.734 ms | driver sekarang    0.964 ms (1.31x)  <- 65536 dari 65536 nilai beda
-  SALAH  reduce_local     17.120 ms | driver sekarang    0.961 ms (0.06x)  <- 1024 dari 1024 nilai beda
-  SALAH  atomics          19.349 ms | driver sekarang    0.846 ms (0.04x)  <- 17 dari 17 nilai beda
-  SALAH  mandel            1.024 ms | driver sekarang    1.900 ms (1.85x)  <- 1 dari 1 nilai beda
-  SALAH  many_buffers     37.344 ms | driver sekarang    1.005 ms (0.03x)  <- 60494 dari 65536 nilai beda
-  SALAH  matmul            9.838 ms | driver sekarang    1.139 ms (0.12x)  <- 493 dari 450 nilai beda
-  SALAH  spill            10.435 ms | driver sekarang    0.995 ms (0.10x)  <- 1024 dari 1024 nilai beda
+  SALAH  fill             20.013 ms | driver sekarang    0.823 ms (0.04x)  <- 65535 dari 65536 nilai beda
+  SALAH  groups            0.705 ms | driver sekarang    0.756 ms (1.07x)  <- 65536 dari 65536 nilai beda
+  SALAH  reduce_local     10.939 ms | driver sekarang    0.907 ms (0.08x)  <- 1024 dari 1024 nilai beda
+  SALAH  atomics          13.687 ms | driver sekarang    0.760 ms (0.06x)  <- 17 dari 17 nilai beda
+  SALAH  atomics_more      0.754 ms | driver sekarang    1.372 ms (1.82x)  <- 65544 dari 65545 nilai beda
+  SALAH  small_types       9.120 ms | driver sekarang    0.749 ms (0.08x)  <- 65536 dari 65536 nilai beda
+  SALAH  mandel            0.494 ms | driver sekarang    1.828 ms (3.70x)  <- 1 dari 1 nilai beda
+  SALAH  many_buffers     25.108 ms | driver sekarang    0.721 ms (0.03x)  <- 60494 dari 65536 nilai beda
+  SALAH  matmul            5.816 ms | driver sekarang    1.056 ms (0.18x)  <- 493 dari 450 nilai beda
+  SALAH  spill             6.241 ms | driver sekarang    0.748 ms (0.12x)  <- 1024 dari 1024 nilai beda
+  SALAH  tex_blur          1.683 ms | driver sekarang    1.593 ms (0.95x)  <- 262144 dari 262144 nilai beda
 gambar:
-  SALAH  green_fs x1       1.473 ms | driver sekarang    0.969 ms (0.66x)  <- 262144 dari 262144 nilai beda
-  SALAH  quad_fs x1        2.867 ms | driver sekarang    0.951 ms (0.33x)  <- 262144 dari 262144 nilai beda
-  SALAH  quad_fs x50       7.136 ms | driver sekarang    3.158 ms (0.44x)  <- 262144 dari 262144 nilai beda
-  SALAH  discard_fs x1     4.109 ms | driver sekarang    0.929 ms (0.23x)  <- 262144 dari 262144 nilai beda
-  SALAH  depth_fs x4       3.454 ms | driver sekarang    1.234 ms (0.36x)  <- 262144 dari 262144 nilai beda
-  SALAH  mrt_fs x1         2.489 ms | driver sekarang    1.063 ms (0.43x)  <- 262144 dari 262144 nilai beda
-  SALAH  blur_fs x4        5.787 ms | driver sekarang    2.064 ms (0.36x)  <- 262144 dari 262144 nilai beda
-  SALAH  heavy_fs x1       3.379 ms | driver sekarang    2.780 ms (0.82x)  <- 262144 dari 262144 nilai beda
-HASIL: 0 ok, 16 salah atau gagal
+  SALAH  green_fs x1       0.847 ms | driver sekarang    0.786 ms (0.93x)  <- 262144 dari 262144 nilai beda
+  SALAH  heavy_fs x1       0.789 ms | driver sekarang    2.608 ms (3.30x)  <- 262144 dari 262144 nilai beda
+  SALAH  col_fs x1         1.175 ms | driver sekarang    0.767 ms (0.65x)  <- 262144 dari 262144 nilai beda
+  SALAH  quad_fs x1        2.304 ms | driver sekarang    0.806 ms (0.35x)  <- 262144 dari 262144 nilai beda
+  SALAH  quad_fs x50       4.719 ms | driver sekarang    2.969 ms (0.63x)  <- 262144 dari 262144 nilai beda
+  SALAH  discard_fs x1     5.029 ms | driver sekarang    0.838 ms (0.17x)  <- 262144 dari 262144 nilai beda
+  SALAH  mrt_fs x1         2.214 ms | driver sekarang    0.907 ms (0.41x)  <- 262144 dari 262144 nilai beda
+  SALAH  depth_fs x4       2.390 ms | driver sekarang    1.131 ms (0.47x)  <- 262144 dari 262144 nilai beda
+  SALAH  blur_fs x4        4.607 ms | driver sekarang    2.102 ms (0.46x)  <- 262144 dari 262144 nilai beda
+HASIL: 0 ok, 20 salah atau gagal
