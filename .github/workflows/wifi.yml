@@ -1,0 +1,26 @@
+name: AirportItlwm for the T14, stopped the way Linux does it
+on: {push: {branches: [wifi-sleep]}}
+permissions: {contents: write}
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: sources
+        run: |
+          set -e; cd $RUNNER_TEMP; git clone -q https://github.com/kgp-macPro/AirportItlwm-Tahoe.git old; cd old; git checkout -q v2.0.0; git log -1 --format='%h %s'; cd ..; cp -R old new; git -C new apply --whitespace=nowarn $GITHUB_WORKSPACE/wifi/airportitlwm-2.0.0-t14.patch; git -C new diff --stat
+      - name: model test
+        run: |
+          set -e; cd $RUNNER_TEMP; sed 's/#include <sys\/sysctl.h>//' new/itlwm/hal_iwx/ItlIwxBye.inc > bye.inc; clang++ -std=c++17 -fsanitize=address,undefined -Wno-format -DINC="\"$RUNNER_TEMP/bye.inc\"" $GITHUB_WORKSPACE/wifi/test/bye.cpp -o bye; ./bye | tee bye.txt; grep -q "ALL OK" bye.txt
+      - name: build both
+        run: |
+          xcodebuild -version | head -1; cd $RUNNER_TEMP
+          for d in old new; do (cd $d; B=$PWD/build/tahoe; xcodebuild -project itlwm.xcodeproj -target AirportItlwm-Tahoe -configuration Release ARCHS=x86_64 MODULE_VERSION=2.0.0 SYMROOT=$B/products OBJROOT=$B/intermediates SHARED_PRECOMPS_DIR=$B/precompiled CLANG_MODULE_CACHE_PATH=$B/module-cache CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > ../$d.log 2>&1) || { grep -E "error:|BUILD" $d.log | head -30; exit 1; }; grep "ItlIwxBye.*warning:" $d.log | sort -u | head; ls -la $d/build/tahoe/products/Release/Tahoe/AirportItlwm.kext/Contents/MacOS; done
+      - name: the author's own tests
+        run: cd $RUNNER_TEMP/new && python3 -B tools/validate_release.py $RUNNER_TEMP/val 2>&1 | tail -20
+      - name: compare, link, inject
+        run: bash wifi/check.sh
+      - name: publish
+        run: |
+          set -e; cd $RUNNER_TEMP; git init -q pub; cd pub; cp -R ../AirportItlwm.kext ../report.txt .; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/wifi-sleep-out
