@@ -1,0 +1,22 @@
+AccelXE uji, mode quick, 2026-12-30 06:24:03 +0000
+AccelXE         : Intel(R) Iris(R) Xe Graphics (RPL-U) (NativeXe)
+driver sekarang : Apple Paravirtual device
+komputasi:
+  SALAH  fill              9.360 ms | driver sekarang    0.498 ms (0.05x)  <- 65535 dari 65536 nilai beda
+  SALAH  groups            0.774 ms | driver sekarang    0.455 ms (0.59x)  <- 65536 dari 65536 nilai beda
+  SALAH  reduce_local      9.762 ms | driver sekarang    0.526 ms (0.05x)  <- 1024 dari 1024 nilai beda
+  SALAH  atomics           9.257 ms | driver sekarang    0.593 ms (0.06x)  <- 17 dari 17 nilai beda
+  SALAH  mandel            0.442 ms | driver sekarang    1.511 ms (3.41x)  <- 1 dari 1 nilai beda
+  SALAH  many_buffers     18.378 ms | driver sekarang    0.580 ms (0.03x)  <- 60494 dari 65536 nilai beda
+  SALAH  matmul            4.921 ms | driver sekarang    0.756 ms (0.15x)  <- 493 dari 450 nilai beda
+  SALAH  spill             6.062 ms | driver sekarang    0.586 ms (0.10x)  <- 1024 dari 1024 nilai beda
+gambar:
+  SALAH  green_fs x1       0.768 ms | driver sekarang    0.591 ms (0.77x)  <- 262144 dari 262144 nilai beda
+  SALAH  quad_fs x1        1.715 ms | driver sekarang    0.564 ms (0.33x)  <- 262144 dari 262144 nilai beda
+  SALAH  quad_fs x50       3.352 ms | driver sekarang    3.248 ms (0.97x)  <- 262144 dari 262144 nilai beda
+  SALAH  discard_fs x1     2.511 ms | driver sekarang    0.564 ms (0.22x)  <- 262144 dari 262144 nilai beda
+  SALAH  depth_fs x4       1.574 ms | driver sekarang    0.914 ms (0.58x)  <- 262144 dari 262144 nilai beda
+  SALAH  mrt_fs x1         1.497 ms | driver sekarang    0.722 ms (0.48x)  <- 262144 dari 262144 nilai beda
+  SALAH  blur_fs x4        2.684 ms | driver sekarang    2.206 ms (0.82x)  <- 262144 dari 262144 nilai beda
+  SALAH  heavy_fs x1       1.467 ms | driver sekarang    2.967 ms (2.02x)  <- 262144 dari 262144 nilai beda
+HASIL: 0 ok, 16 salah atau gagal
