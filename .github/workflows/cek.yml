@@ -1,15 +1,11 @@
 name: cek-skrip
 on: {push: {branches: [cek-skrip]}}
-permissions: {contents: write}
+permissions: {contents: read}
 jobs:
   cek:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - run: |
-          set +e; mkdir out; clang -fobjc-arc -Wno-everything angle.m -o angle -framework Metal -framework Foundation
-          L=/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/WebCore.framework/Versions/A/Frameworks/libANGLE-shared.dylib; clang -dynamiclib pura.c -o pura.dylib -framework IOKit -framework CoreFoundation -framework Metal; dyld_info -exports $L | grep -iE "N2sh" | head -40; export P=$PWD/pura.dylib; (DYLD_INSERT_LIBRARIES=$P ./angle $L out > a.log 2>&1 & p=$!; sleep 40; kill -0 $p && { sample $p 2 -file s.txt >/dev/null 2>&1; kill -9 $p; grep -A40 "Call graph" s.txt; }); head -c 9000 a.log; ls out | wc -l; xcrun metal --version | head -1
-          for f in out/*.metallib; do python3 split.py $f s/$(basename $f .metallib) >/dev/null; for a in s/$(basename $f .metallib)/*.air; do mv $a out/$(basename $f .metallib).air; done; done; ls out | grep -c air$
-          curl -fsSL -o x.zip https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.3.1/XeGfx-0.3.1.zip; unzip -q x.zip; LL=$(find $PWD/XeGfx-0.3.1 -name libLLVM.dylib | head -1); clang -O2 -w airtext.c -o airtext; ./airtext "$LL" out out/*.air | tail -3; rm -f out/*.p5.ll out/*.air out/*.metallib; ls out | grep -c ll$
-          cd out; git init -q; git config user.name x; git config user.email x@users.noreply.github.com; git add -A; git commit -qm "Metal source and AIR text of the filter shaders"; git push -q -f "https://x:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/cek-keluar; echo "pushed $?"
+          set +e; mkdir -p ~/Downloads; logger "NullMoth: tes REFUSED"; sleep 1; time sudo bash cek-hang.sh; wc -c ~/Downloads/hang.txt; cut -c1-160 ~/Downloads/hang.txt | grep -A6 "^log\|^==" | head -70; time sudo bash cek-hang.sh $(date +%H:%M); head -1 ~/Downloads/hang.txt; ls -l ~/Downloads/hang.txt
