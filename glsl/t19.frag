@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
+uniform sampler3D l;uniform sampler2D t;uniform float n;vec4 tet(sampler3D s,vec3 c){vec3 p=c*(n-1.),b=floor(p),f=p-b;ivec3 i=ivec3(b);vec4 r=texelFetch(s,i,0);ivec3 g=f.x>f.y?ivec3(1,0,0):ivec3(0,1,0);return mix(r,texelFetch(s,min(i+g,ivec3(n)-1),0),f.x);}void main(){vec4 c=texture(t,uv);o=vec4(tet(l,clamp(c.rgb,0.,1.)).rgb,c.a);}

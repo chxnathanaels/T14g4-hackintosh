@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2DArray;in vec2 uv;out vec4 o;
+struct L{int kind;vec4 p;mat3 m;};uniform L l[4];uniform sampler2D a,b,c;uniform int n;vec4 rd(int k,vec2 p){if(k==0)return texture(a,p);if(k==1)return texture(b,p);return texture(c,p);}void main(){vec4 s=vec4(1);for(int i=0;i<4;i++){if(i>=n)break;vec2 q=(l[i].m*vec3(uv,1.)).xy;vec4 g=rd(l[i].kind,q);if(q.x<0.||q.x>1.)g=vec4(0);s=g+s*(1.-g.a);}o=s;}
