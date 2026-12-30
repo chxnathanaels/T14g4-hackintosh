@@ -202,10 +202,11 @@ int emit_binding_table_pool_alloc(nx_cmd_buf *c, const nx_cmd_compute *s)
     };
     btpa.MOCS = s->mocs ? s->mocs : 1;
 #if GFX_VERx10 < 125
-    btpa.BindingTablePoolEnable = true;
-#endif
+    btpa.BindingTablePoolEnable = false; /* tables are relative to surface state, as in ANV */
+#else
     btpa.BindingTablePoolBaseAddress = s->state_addr;
     btpa.BindingTablePoolBufferSize = NX_CMD_STATE_MEM_SIZE / 4096;
+#endif
     uint32_t dwords[GENX(3DSTATE_BINDING_TABLE_POOL_ALLOC_length)] = {};
     GENX(3DSTATE_BINDING_TABLE_POOL_ALLOC_pack)(nullptr, dwords, &btpa);
     return nx_cmd_emit_array(c, dwords, GENX(3DSTATE_BINDING_TABLE_POOL_ALLOC_length));
@@ -344,8 +345,7 @@ int fill_curbe_and_idd(const nx_cmd_compute *s)
     idd.SamplerCount = DIV_ROUND_UP(s->sampler_slots, 4);
     idd.SamplerStatePointer = NX_CMD_OFF_SAMPLERS;
     idd.BindingTableEntryCount = s->binding_entries;
-    /* With the binding table pool enabled this field holds pool offset >> 3. */
-    idd.BindingTablePointer = NX_CMD_OFF_BIND_TABLE >> 3;
+    idd.BindingTablePointer = NX_CMD_OFF_BIND_TABLE;
     idd.BarrierEnable = s->uses_barrier != 0;
     if (s->slm_bytes) {
         /* 1K = 1, 2K = 2 ... 64K = 7, rounded up to a power of two. */
@@ -360,6 +360,13 @@ int fill_curbe_and_idd(const nx_cmd_compute *s)
     idd.NumberofThreadsinGPGPUThreadGroup = s->threads;
     GENX(INTERFACE_DESCRIPTOR_DATA_pack)(nullptr, s->state_map + NX_CMD_OFF_IDD, &idd);
     return 0;
+}
+
+int emit_cs_stall(nx_cmd_buf *c)
+{
+    struct GENX(PIPE_CONTROL) pc = { GENX(PIPE_CONTROL_header) };
+    pc.CommandStreamerStallEnable = true;
+    return pack_emit(c, GENX(PIPE_CONTROL_length), pc, GENX(PIPE_CONTROL_pack));
 }
 
 int emit_media_state(nx_cmd_buf *c, const nx_cmd_compute *s)
@@ -459,6 +466,7 @@ extern "C" int nx_cmd_emit_compute(nx_cmd_buf *c, const nx_cmd_compute *s)
     if (!ret) ret = emit_binding_table_pool_alloc(c, &st);
     if (!ret) ret = emit_pipe_control(c, true);
     if (!ret) ret = emit_pipeline_select(c, true);
+    if (!ret) ret = emit_cs_stall(c); /* required before MEDIA_VFE_STATE */
     if (!ret) ret = emit_media_state(c, &st);
     if (!ret) ret = emit_gpgpu_walker(c, &st);
     if (!ret) ret = emit_pipe_control(c, false);

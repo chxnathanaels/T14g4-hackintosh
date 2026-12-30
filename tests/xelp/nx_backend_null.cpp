@@ -31,6 +31,19 @@ static uint32_t chipset()
 extern "C" nx_device *nx_device_open(const char *, char *, size_t) { return new nx_device; }
 extern "C" void nx_device_close(nx_device *) {}
 extern "C" uint32_t nx_device_chipset(const nx_device *) { return chipset(); }
+/* What a Core i5-1345U reports: one slice, dual subslice 3 fused off, 16 EUs each. */
+extern "C" int nx_device_topology(nx_device *, void *out, size_t size)
+{
+    if (chipset() != 0xa7a1)
+        return -ENOENT;
+    const uint16_t head[8] = { 0, 1, 6, 16, 1, 1, 2, 2 };
+    const uint8_t masks[14] = { 1, 0x37, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0xff, 0xff, 0xff };
+    if (size < sizeof(head) + sizeof(masks))
+        return -ENOSPC;
+    memcpy(out, head, sizeof(head));
+    memcpy((char *)out + sizeof(head), masks, sizeof(masks));
+    return (int)(sizeof(head) + sizeof(masks));
+}
 extern "C" int nx_device_has_llc(const nx_device *) { return 1; }
 extern "C" uint32_t nx_device_urb_size_kb(nx_device *) { return 0; }
 

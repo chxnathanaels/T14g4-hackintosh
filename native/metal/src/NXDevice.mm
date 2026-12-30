@@ -148,6 +148,66 @@ static bool nx_process_allowed(const char *me)
     return allowed;
 }
 
+static nx_cmd_vertex_format nx_vertex_format(MTLVertexFormat f)
+{
+    switch (f) {
+    case MTLVertexFormatFloat: return NX_VERTEX_FLOAT1;
+    case MTLVertexFormatFloat2: return NX_VERTEX_FLOAT2;
+    case MTLVertexFormatFloat3: return NX_VERTEX_FLOAT3;
+    case MTLVertexFormatFloat4: return NX_VERTEX_FLOAT4;
+    case MTLVertexFormatUChar4Normalized: return NX_VERTEX_UCHAR4_NORMALIZED;
+    case MTLVertexFormatUShort2: return NX_VERTEX_USHORT2;
+    case MTLVertexFormatUChar2: return NX_VERTEX_UCHAR2;
+    case MTLVertexFormatUChar3: return NX_VERTEX_UCHAR3;
+    case MTLVertexFormatUChar4: return NX_VERTEX_UCHAR4;
+    case MTLVertexFormatChar2: return NX_VERTEX_CHAR2;
+    case MTLVertexFormatChar3: return NX_VERTEX_CHAR3;
+    case MTLVertexFormatChar4: return NX_VERTEX_CHAR4;
+    case MTLVertexFormatUChar2Normalized: return NX_VERTEX_UCHAR2_NORM;
+    case MTLVertexFormatUChar3Normalized: return NX_VERTEX_UCHAR3_NORM;
+    case MTLVertexFormatChar2Normalized: return NX_VERTEX_CHAR2_NORM;
+    case MTLVertexFormatChar3Normalized: return NX_VERTEX_CHAR3_NORM;
+    case MTLVertexFormatChar4Normalized: return NX_VERTEX_CHAR4_NORM;
+    case MTLVertexFormatUShort3: return NX_VERTEX_USHORT3;
+    case MTLVertexFormatUShort4: return NX_VERTEX_USHORT4;
+    case MTLVertexFormatShort2: return NX_VERTEX_SHORT2;
+    case MTLVertexFormatShort3: return NX_VERTEX_SHORT3;
+    case MTLVertexFormatShort4: return NX_VERTEX_SHORT4;
+    case MTLVertexFormatUShort2Normalized: return NX_VERTEX_USHORT2_NORM;
+    case MTLVertexFormatUShort3Normalized: return NX_VERTEX_USHORT3_NORM;
+    case MTLVertexFormatUShort4Normalized: return NX_VERTEX_USHORT4_NORM;
+    case MTLVertexFormatShort2Normalized: return NX_VERTEX_SHORT2_NORM;
+    case MTLVertexFormatShort3Normalized: return NX_VERTEX_SHORT3_NORM;
+    case MTLVertexFormatShort4Normalized: return NX_VERTEX_SHORT4_NORM;
+    case MTLVertexFormatHalf2: return NX_VERTEX_HALF2;
+    case MTLVertexFormatHalf3: return NX_VERTEX_HALF3;
+    case MTLVertexFormatHalf4: return NX_VERTEX_HALF4;
+    case MTLVertexFormatInt: return NX_VERTEX_INT1;
+    case MTLVertexFormatInt2: return NX_VERTEX_INT2;
+    case MTLVertexFormatInt3: return NX_VERTEX_INT3;
+    case MTLVertexFormatInt4: return NX_VERTEX_INT4;
+    case MTLVertexFormatUInt: return NX_VERTEX_UINT1;
+    case MTLVertexFormatUInt2: return NX_VERTEX_UINT2;
+    case MTLVertexFormatUInt3: return NX_VERTEX_UINT3;
+    case MTLVertexFormatUInt4: return NX_VERTEX_UINT4;
+    case MTLVertexFormatInt1010102Normalized: return NX_VERTEX_INT1010102_NORM;
+    case MTLVertexFormatUInt1010102Normalized: return NX_VERTEX_UINT1010102_NORM;
+    case MTLVertexFormatUChar4Normalized_BGRA: return NX_VERTEX_UCHAR4_NORM_BGRA;
+    case MTLVertexFormatUChar: return NX_VERTEX_UCHAR1;
+    case MTLVertexFormatChar: return NX_VERTEX_CHAR1;
+    case MTLVertexFormatUCharNormalized: return NX_VERTEX_UCHAR1_NORM;
+    case MTLVertexFormatCharNormalized: return NX_VERTEX_CHAR1_NORM;
+    case MTLVertexFormatUShort: return NX_VERTEX_USHORT1;
+    case MTLVertexFormatShort: return NX_VERTEX_SHORT1;
+    case MTLVertexFormatUShortNormalized: return NX_VERTEX_USHORT1_NORM;
+    case MTLVertexFormatShortNormalized: return NX_VERTEX_SHORT1_NORM;
+    case MTLVertexFormatHalf: return NX_VERTEX_HALF1;
+    case MTLVertexFormatFloatRG11B10: return NX_VERTEX_FLOAT_RG11B10;
+    /* RGB9E5: the vertex fetcher cannot read it. */
+    default: return (nx_cmd_vertex_format)0;
+    }
+}
+
 @interface MTLIOAccelDevice (NXRegistryID)
 - (uint64_t)registryID;
 @end
@@ -184,6 +244,20 @@ static bool nx_process_allowed(const char *me)
         return nil;
     }
     const uint32_t chipset = nx_device_chipset(_dev);
+    {
+        /* Header: flags, then the seven u16 values nx_topology starts with, then masks. */
+        uint16_t raw[256] = {};
+        const int n = nx_device_topology(_dev, raw, sizeof(raw));
+        nx_topology topo = {};
+        if (n > 16 && (size_t)n - 16 <= sizeof(topo.data)) {
+            memcpy(&topo, raw + 1, 14);
+            topo.data_len = (uint16_t)(n - 16);
+            memcpy(topo.data, raw + 8, topo.data_len);
+        }
+        const int tr = nx_devinfo_set_topology(chipset, &topo);
+        if (tr != 0)
+            nx_oslog_msg("GPU topology unknown (query %d, use %d): assuming the full chip", n, tr);
+    }
     if (nx_devinfo_init_from_pci(&_devinfo, chipset) != 0) {
         nx_log_msg("initWithAcceleratorPort: this build does not support chipset 0x%04x", chipset);
         nx_oslog_msg("unsupported chipset 0x%04x for %s", chipset, getprogname() ?: "?");
@@ -193,11 +267,13 @@ static bool nx_process_allowed(const char *me)
     }
     nx_compile_set_target(&_devinfo);
     _gpuName = [NSString stringWithFormat:@"%s (NativeXe)", nx_devinfo_name(&_devinfo)];
-    _urbSizeKb = nx_device_urb_size_kb(_dev);
+    /* Like ANV, trust the firmware's table only from 12.5 on. */
+    _urbSizeKb = _devinfo.graphics_ver >= 1250 ? nx_device_urb_size_kb(_dev) : 0;
     if (!_urbSizeKb)
         _urbSizeKb = nx_devinfo_default_urb_kb(&_devinfo);
-    nx_log_msg("device ready: %s, chipset 0x%04x, URB %u KiB, %s mappings",
-               _gpuName.UTF8String, chipset, _urbSizeKb, nx_device_has_llc(_dev) ? "WB" : "WC");
+    nx_log_msg("device ready: %s, chipset 0x%04x, %u subslices, %u EUs, URB %u KiB, %s mappings",
+               _gpuName.UTF8String, chipset, _devinfo.xe_cores, _devinfo.eu_count, _urbSizeKb,
+               nx_device_has_llc(_dev) ? "WB" : "WC");
     if (![self nx_initContext]) {
         nx_device_close(_dev);
         _dev = NULL;
@@ -1620,8 +1696,7 @@ static bool nx_blend_attachment(MTLRenderPipelineColorAttachmentDescriptor *ca, 
                 const BOOL perInstance = layout && layout.stepFunction == MTLVertexStepFunctionPerInstance &&
                                          layout.stepRate >= 1 && layout.stepRate <= 0x7fffffffu;
                 if (!layout || (!perVertex && !perInstance) ||
-                    layout.stride == 0 || layout.stride > 4095 ||
-                    layout.stride % sizeof(float) != 0)
+                    layout.stride == 0 || layout.stride > 4095)
                     return nx_fail(err, [NSString stringWithFormat:
                         @"NativeXe: unsupported vertex layout at buffer(%lu): stride=%lu step=%lu rate=%lu (attr=%u fmt=%lu off=%lu)",
                         (unsigned long)bufferIndex, (unsigned long)layout.stride,
@@ -1632,21 +1707,10 @@ static bool nx_blend_attachment(MTLRenderPipelineColorAttachmentDescriptor *ca, 
                 ps->_vertexBufferStrides[vbSlot] = (uint32_t)layout.stride;
                 ps->_vertexBufferStepRates[vbSlot] = perInstance ? (uint32_t)layout.stepRate : 0u;
             }
-            nx_cmd_vertex_format format;
-            NSUInteger size;
-            NSUInteger align = sizeof(float);
-            if (attr.format >= MTLVertexFormatFloat && attr.format <= MTLVertexFormatFloat4) {
-                const NSUInteger components = attr.format - MTLVertexFormatFloat + 1;
-                format = (nx_cmd_vertex_format)(NX_VERTEX_FLOAT1 + components - 1);
-                size = components * sizeof(float);
-            } else if (attr.format == MTLVertexFormatUChar4Normalized) {
-                format = NX_VERTEX_UCHAR4_NORMALIZED;
-                size = 4;
-            } else if (attr.format == MTLVertexFormatUShort2) {
-                format = NX_VERTEX_USHORT2;
-                size = 4;
-                align = 2;
-            } else {
+            const nx_cmd_vertex_format format = nx_vertex_format(attr.format);
+            const NSUInteger size = nx_cmd_vertex_format_size(format);
+            const NSUInteger align = 1; /* the vertex fetcher reads any byte offset */
+            if (!size) {
                 return nx_fail(err, [NSString stringWithFormat:
                     @"NativeXe: unsupported vertex format %lu at attribute %u (buf=%lu off=%lu)",
                     (unsigned long)attr.format, loc, (unsigned long)bufferIndex, (unsigned long)attr.offset]);

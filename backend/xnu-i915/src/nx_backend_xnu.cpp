@@ -154,6 +154,28 @@ extern "C" uint32_t nx_device_chipset(const nx_device *d)
     return d ? d->chipset : 0;
 }
 
+extern "C" int nx_device_topology(nx_device *d, void *out, size_t size)
+{
+    if (!d || !out)
+        return -EINVAL;
+    drm_i915_query_item item{};
+    item.query_id = DRM_I915_QUERY_TOPOLOGY_INFO;
+    drm_i915_query query{};
+    query.num_items = 1;
+    query.items_ptr = (uint64_t)(uintptr_t)&item;
+    if (nx_xnu_ioctl(d->fd, DRM_IOCTL_I915_QUERY, &query) != 0)
+        return -errno;
+    if (item.length <= 0)
+        return item.length < 0 ? item.length : -ENOENT;
+    if ((size_t)item.length > size)
+        return -ENOSPC;
+    memset(out, 0, size);
+    item.data_ptr = (uint64_t)(uintptr_t)out;
+    if (nx_xnu_ioctl(d->fd, DRM_IOCTL_I915_QUERY, &query) != 0)
+        return -errno;
+    return item.length;
+}
+
 extern "C" int nx_device_has_llc(const nx_device *d)
 {
     return d && d->map_mode == I915_MMAP_OFFSET_WB;

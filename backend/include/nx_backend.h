@@ -24,6 +24,9 @@ nx_device *nx_device_open(const char *node, char *err, size_t errlen);
 void nx_device_close(nx_device *d);
 /* PCI device id the kernel driver reports (I915_PARAM_CHIPSET_ID). */
 uint32_t nx_device_chipset(const nx_device *d);
+/* drm_i915_query_topology_info as the kernel returns it (header and masks).
+ * Returns the number of bytes, or -errno. */
+int nx_device_topology(nx_device *d, void *out, size_t size);
 /* 1 when CPU and GPU share the last level cache; nx_bo_map() then maps write-back. */
 int nx_device_has_llc(const nx_device *d);
 /* 每个 slice 的 URB 容量（KiB），取自 GuC HWCONFIG。查询失败时返回 0。 */

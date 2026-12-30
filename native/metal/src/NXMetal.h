@@ -15,6 +15,7 @@
 #include "nx_air.h"
 #include "nx_backend.h"
 #include "nx_compile.h"
+#include "nx_devinfo.h"
 #include "nx_cmd.h"
 
 @interface MTLIOAccelDevice : NSObject
@@ -396,6 +397,11 @@ typedef struct nx_mtl_buffer_binding {
 } nx_mtl_buffer_binding;
 
 // command buffer 里收集的一次 draw。
+typedef struct nx_mtl_raster {
+    uint8_t cull, front_ccw, fill_lines, depth_clamp;
+    float bias, slope, clamp;
+} nx_mtl_raster;
+
 typedef struct nx_mtl_draw {
     MTLPrimitiveType primitiveType;
     NSUInteger vertexStart;
@@ -428,6 +434,7 @@ typedef struct nx_mtl_draw {
     BOOL barrierBefore;
     BOOL texBarrierBefore;
     float blendColor[4];
+    nx_mtl_raster raster;
 } nx_mtl_draw;
 
 // render encoder：clear（loadAction=Clear）+ draw 收集，commit 时逐笔发 nx_cmd_render_draw。
@@ -471,6 +478,7 @@ typedef struct nx_mtl_draw {
     MTLScissorRect _scissor;
     BOOL _haveScissor;
     float _blendColor[4];
+    nx_mtl_raster _raster;
     nx_mtl_draw *_draws;
     unsigned _drawsCap;
     unsigned _numDraws;

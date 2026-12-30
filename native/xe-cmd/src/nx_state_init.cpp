@@ -7,6 +7,7 @@
 // On 12.5+ this file emits nothing, so that path stays exactly as it was.
 
 #include "nx_cmd.h"
+#include "nx_devinfo.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -15,6 +16,7 @@
 
 #include "dev/intel_device_info.h"
 extern "C" {
+#include "intel/common/intel_l3_config.h"
 #include "intel/common/intel_pixel_hash.h"
 #include "intel/common/intel_sample_positions.h"
 }
@@ -125,9 +127,10 @@ extern "C" int nx_cmd_emit_context_init(nx_cmd_buf *c, uint32_t pci_device, uint
 #else
     if (!scratch_addr || (scratch_addr & 7u))
         return -EINVAL;
-    struct intel_device_info info{};
-    if (!intel_get_device_info_from_pci_id((int)pci_device, &info) || info.verx10 != GFX_VERx10)
+    const struct intel_device_info *known = nx_intel_info(pci_device);
+    if (!known || known->verx10 != GFX_VERx10)
         return -ENODEV;
+    const struct intel_device_info &info = *known;
 
     {
         struct GENX(PIPE_CONTROL) pc = { GENX(PIPE_CONTROL_header) };
@@ -149,6 +152,10 @@ extern "C" int nx_cmd_emit_context_init(nx_cmd_buf *c, uint32_t pci_device, uint
 
     struct GENX(3DSTATE_AA_LINE_PARAMETERS) aa = { GENX(3DSTATE_AA_LINE_PARAMETERS_header) };
     NX_EMIT(3DSTATE_AA_LINE_PARAMETERS, aa);
+    struct GENX(3DSTATE_DRAWING_RECTANGLE) rect = { GENX(3DSTATE_DRAWING_RECTANGLE_header) };
+    rect.ClippedDrawingRectangleXMax = UINT16_MAX;
+    rect.ClippedDrawingRectangleYMax = UINT16_MAX;
+    NX_EMIT(3DSTATE_DRAWING_RECTANGLE, rect);
     struct GENX(3DSTATE_WM_CHROMAKEY) ck = { GENX(3DSTATE_WM_CHROMAKEY_header) };
     NX_EMIT(3DSTATE_WM_CHROMAKEY, ck);
     struct GENX(3DSTATE_RASTER) rast = { GENX(3DSTATE_RASTER_header) };
@@ -209,10 +216,59 @@ extern "C" int nx_cmd_emit_context_init(nx_cmd_buf *c, uint32_t pci_device, uint
     c3.AALineQualityFixMask = true;
     NX_REG(3D_CHICKEN3, c3);
 
+    /* Gather push constants when 3DSTATE_CONSTANT_* is parsed, as ANV sets it up. */
+    struct GENX(3DSTATE_BINDING_TABLE_POINTERS_VS) btv = {
+        GENX(3DSTATE_BINDING_TABLE_POINTERS_VS_header)
+    };
+    NX_EMIT(3DSTATE_BINDING_TABLE_POINTERS_VS, btv);
+    struct GENX(3DSTATE_BINDING_TABLE_POINTERS_HS) bth = {
+        GENX(3DSTATE_BINDING_TABLE_POINTERS_HS_header)
+    };
+    NX_EMIT(3DSTATE_BINDING_TABLE_POINTERS_HS, bth);
+    struct GENX(3DSTATE_BINDING_TABLE_POINTERS_DS) btd = {
+        GENX(3DSTATE_BINDING_TABLE_POINTERS_DS_header)
+    };
+    NX_EMIT(3DSTATE_BINDING_TABLE_POINTERS_DS, btd);
+    struct GENX(3DSTATE_BINDING_TABLE_POINTERS_GS) btg = {
+        GENX(3DSTATE_BINDING_TABLE_POINTERS_GS_header)
+    };
+    NX_EMIT(3DSTATE_BINDING_TABLE_POINTERS_GS, btg);
+    struct GENX(3DSTATE_BINDING_TABLE_POINTERS_PS) btp = {
+        GENX(3DSTATE_BINDING_TABLE_POINTERS_PS_header)
+    };
+    NX_EMIT(3DSTATE_BINDING_TABLE_POINTERS_PS, btp);
+
     struct GENX(CS_DEBUG_MODE2) csdm2{};
     csdm2.CONSTANT_BUFFERAddressOffsetDisable = true;
     csdm2.CONSTANT_BUFFERAddressOffsetDisableMask = true;
     NX_REG(CS_DEBUG_MODE2, csdm2);
+
+    /* Compute batches never program the L3 split, so do it here for both kinds. */
+    const struct intel_l3_config *cfg =
+        intel_get_l3_config(&info, intel_get_default_l3_weights(&info, true, false));
+    struct GENX(L3ALLOC) l3{};
+    if (!cfg || cfg->n[INTEL_L3P_ALL] > 126) {
+        l3.L3FullWayAllocationEnable = true;
+    } else {
+        l3.URBAllocation = cfg->n[INTEL_L3P_URB];
+        l3.ROAllocation = cfg->n[INTEL_L3P_RO];
+        l3.DCAllocation = cfg->n[INTEL_L3P_DC];
+        l3.AllAllocation = cfg->n[INTEL_L3P_ALL];
+    }
+    NX_REG(L3ALLOC, l3);
+
+    /* Split the part of the URB that intel_get_urb_config() leaves for push constants:
+     * an even share per stage, the pixel shader gets the rest. */
+    for (uint32_t s = 0; s < 5; s++) {
+        const uint32_t total = info.max_constant_urb_size_kb, each = total / 5 & ~1u;
+        struct GENX(3DSTATE_PUSH_CONSTANT_ALLOC_VS) pca = {
+            GENX(3DSTATE_PUSH_CONSTANT_ALLOC_VS_header)
+        };
+        pca._3DCommandSubOpcode += s;
+        pca.ConstantBufferOffset = s * each;
+        pca.ConstantBufferSize = s < 4 ? each : total - 4 * each;
+        NX_EMIT(3DSTATE_PUSH_CONSTANT_ALLOC_VS, pca);
+    }
 
     /* ANV finishes its init with this one; the two CS_CHICKEN1 writes touch
      * different masked bits. */

@@ -6,6 +6,7 @@
 // 支持单个 linear color attachment（RGBA8/BGRA8）、1x MSAA、无深度/模板/混合。
 
 #include "nx_cmd.h"
+#include "nx_devinfo.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -44,6 +45,7 @@ static uint64_t nx_render_combine_address(struct NxRenderGenUserData *data, void
 
 #include "genxml/gen_macros.h"
 #include "genxml/genX_pack.h"
+#include "intel/common/intel_guardband.h"
 
 namespace {
 
@@ -64,6 +66,8 @@ constexpr uint32_t kOffBindTable = 0x1800;    /* PS 绑定表（池 base 对齐 
 constexpr uint32_t kOffVSBindTable = 0x1900;  /* VS 绑定表 */
 constexpr uint32_t kOffScratch = 0x1A00;      /* reserved (WM_HZ_OP 需要的 PostSync 目标) */
 constexpr uint32_t kOffSurface1 = 0x1A40;     /* RT1 RENDER_SURFACE_STATE（64B 对齐） */
+constexpr uint32_t kOffCps = 0x1A80;          /* Xe-LP, single slice mode: a zeroed CPS_STATE */
+constexpr uint32_t kPoolOffCps = 0x0400;      /* the same in a shared pool's reserved area */
 
 static_assert(kOffTextures + 64 * 32 <= kOffSamplers, "texture surface table overflow");
 static_assert(kOffSamplers + kSamplerEntryBytes * NX_MAX_RENDER_SAMPLERS <= kOffBorderColors,
@@ -106,8 +110,10 @@ const NxRenderDev &nx_render_dev(uint32_t pci_device)
 
     memset(&cache, 0, sizeof(cache));
     cache.pci_device = (uint16_t)pci_device;
-    if (!intel_get_device_info_from_pci_id(cache.pci_device, &cache.info))
+    const struct intel_device_info *known = nx_intel_info(cache.pci_device);
+    if (!known)
         return cache;
+    cache.info = *known;
     isl_device_init(&cache.isl, &cache.info);
     cache.l3 = intel_get_l3_config(&cache.info,
                                    intel_get_default_l3_weights(&cache.info, false, false));
@@ -212,7 +218,7 @@ int nx_pack_emit(nx_cmd_buf *c, size_t length, const T &st, Pack pack)
     uint32_t dw[64] = {};
     assert(length <= 64);
     pack(nullptr, dw, &st);
-    return nx_cmd_emit_array(c, dw, length);
+    return kXeLp ? nx_cmd_emit_state(c, dw, length) : nx_cmd_emit_array(c, dw, length);
 }
 
 /* Xe-LP has no separate untyped dataport cache (HDC pipeline flush covers it), and
@@ -667,6 +673,34 @@ int nx_fill_sampler_states(uint8_t *state, uint32_t slice_off,
 
 
 
+struct NxVertexFormat { enum isl_format format; unsigned size, components; bool is_int; };
+constexpr NxVertexFormat kVertexFormats[] = { /* index = nx_cmd_vertex_format - NX_VERTEX_FLOAT1 */
+    { ISL_FORMAT_R32_FLOAT, 4, 1, false },
+    { ISL_FORMAT_R32G32_FLOAT, 8, 2, false },
+    { ISL_FORMAT_R32G32B32_FLOAT, 12, 3, false },
+    { ISL_FORMAT_R32G32B32A32_FLOAT, 16, 4, false },
+    { ISL_FORMAT_R8G8B8A8_UNORM, 4, 4, false },
+    { ISL_FORMAT_R16G16_UINT, 4, 2, true },
+    { ISL_FORMAT_R8G8_UINT, 2, 2, true }, { ISL_FORMAT_R8G8B8_UINT, 3, 3, true }, { ISL_FORMAT_R8G8B8A8_UINT, 4, 4, true },
+    { ISL_FORMAT_R8G8_SINT, 2, 2, true }, { ISL_FORMAT_R8G8B8_SINT, 3, 3, true }, { ISL_FORMAT_R8G8B8A8_SINT, 4, 4, true },
+    { ISL_FORMAT_R8G8_UNORM, 2, 2, false }, { ISL_FORMAT_R8G8B8_UNORM, 3, 3, false },
+    { ISL_FORMAT_R8G8_SNORM, 2, 2, false }, { ISL_FORMAT_R8G8B8_SNORM, 3, 3, false }, { ISL_FORMAT_R8G8B8A8_SNORM, 4, 4, false },
+    { ISL_FORMAT_R16G16B16_UINT, 6, 3, true }, { ISL_FORMAT_R16G16B16A16_UINT, 8, 4, true },
+    { ISL_FORMAT_R16G16_SINT, 4, 2, true }, { ISL_FORMAT_R16G16B16_SINT, 6, 3, true }, { ISL_FORMAT_R16G16B16A16_SINT, 8, 4, true },
+    { ISL_FORMAT_R16G16_UNORM, 4, 2, false }, { ISL_FORMAT_R16G16B16_UNORM, 6, 3, false }, { ISL_FORMAT_R16G16B16A16_UNORM, 8, 4, false },
+    { ISL_FORMAT_R16G16_SNORM, 4, 2, false }, { ISL_FORMAT_R16G16B16_SNORM, 6, 3, false }, { ISL_FORMAT_R16G16B16A16_SNORM, 8, 4, false },
+    { ISL_FORMAT_R16G16_FLOAT, 4, 2, false }, { ISL_FORMAT_R16G16B16_FLOAT, 6, 3, false }, { ISL_FORMAT_R16G16B16A16_FLOAT, 8, 4, false },
+    { ISL_FORMAT_R32_SINT, 4, 1, true }, { ISL_FORMAT_R32G32_SINT, 8, 2, true }, { ISL_FORMAT_R32G32B32_SINT, 12, 3, true }, { ISL_FORMAT_R32G32B32A32_SINT, 16, 4, true },
+    { ISL_FORMAT_R32_UINT, 4, 1, true }, { ISL_FORMAT_R32G32_UINT, 8, 2, true }, { ISL_FORMAT_R32G32B32_UINT, 12, 3, true }, { ISL_FORMAT_R32G32B32A32_UINT, 16, 4, true },
+    { ISL_FORMAT_R10G10B10A2_SNORM, 4, 4, false }, { ISL_FORMAT_R10G10B10A2_UNORM, 4, 4, false }, { ISL_FORMAT_B8G8R8A8_UNORM, 4, 4, false },
+    { ISL_FORMAT_R8_UINT, 1, 1, true }, { ISL_FORMAT_R8_SINT, 1, 1, true }, { ISL_FORMAT_R8_UNORM, 1, 1, false }, { ISL_FORMAT_R8_SNORM, 1, 1, false },
+    { ISL_FORMAT_R16_UINT, 2, 1, true }, { ISL_FORMAT_R16_SINT, 2, 1, true }, { ISL_FORMAT_R16_UNORM, 2, 1, false }, { ISL_FORMAT_R16_SNORM, 2, 1, false },
+    { ISL_FORMAT_R16_FLOAT, 2, 1, false },
+    { ISL_FORMAT_R11G11B10_FLOAT, 4, 3, false }, { ISL_FORMAT_R9G9B9E5_SHAREDEXP, 4, 3, false },
+};
+static_assert(sizeof(kVertexFormats) / sizeof(*kVertexFormats) == NX_VERTEX_FORMAT_COUNT - NX_VERTEX_FLOAT1,
+              "vertex format table out of step with the enum");
+
 int nx_emit_vertex_elements(nx_cmd_buf *c, const nx_cmd_draw_3d *draw, uint32_t mocs)
 {
     const unsigned count = draw->pipe.vs.input_count;
@@ -695,7 +729,8 @@ int nx_emit_vertex_elements(nx_cmd_buf *c, const nx_cmd_draw_3d *draw, uint32_t 
             GENX(VERTEX_BUFFER_STATE_pack)(nullptr,
                 vb_dw + 1 + GENX(VERTEX_BUFFER_STATE_length) * bi, &st);
         }
-        int ret = nx_cmd_emit_array(c, vb_dw, 1 + GENX(VERTEX_BUFFER_STATE_length) * vb_count);
+        const size_t vb_len = 1 + GENX(VERTEX_BUFFER_STATE_length) * vb_count;
+        int ret = kXeLp ? nx_cmd_emit_state(c, vb_dw, vb_len) : nx_cmd_emit_array(c, vb_dw, vb_len);
         if (ret)
             return ret;
     }
@@ -708,14 +743,7 @@ int nx_emit_vertex_elements(nx_cmd_buf *c, const nx_cmd_draw_3d *draw, uint32_t 
     struct GENX(3DSTATE_VERTEX_ELEMENTS) ve = { GENX(3DSTATE_VERTEX_ELEMENTS_header) };
     ve.DWordLength = 2 * elements - 1;
     GENX(3DSTATE_VERTEX_ELEMENTS_pack)(nullptr, ve_dw, &ve);
-    constexpr struct { enum isl_format format; unsigned size, components; bool is_int; } formats[] = {
-        { ISL_FORMAT_R32_FLOAT, 4, 1, false },
-        { ISL_FORMAT_R32G32_FLOAT, 8, 2, false },
-        { ISL_FORMAT_R32G32B32_FLOAT, 12, 3, false },
-        { ISL_FORMAT_R32G32B32A32_FLOAT, 16, 4, false },
-        { ISL_FORMAT_R8G8B8A8_UNORM, 4, 4, false },
-        { ISL_FORMAT_R16G16_UINT, 4, 2, true },
-    };
+    const auto &formats = kVertexFormats;
     for (unsigned i = 0; i < elements; i++) {
         struct GENX(VERTEX_ELEMENT_STATE) elem{};
         elem.Valid = true;
@@ -726,7 +754,7 @@ int nx_emit_vertex_elements(nx_cmd_buf *c, const nx_cmd_draw_3d *draw, uint32_t 
         elem.Component3Control = VFCOMP_STORE_0;
         if (i < count) {
             const nx_cmd_vertex_attribute &attr = draw->attributes[i];
-            if (attr.format < NX_VERTEX_FLOAT1 || attr.format > NX_VERTEX_USHORT2 ||
+            if (attr.format < NX_VERTEX_FLOAT1 || attr.format >= NX_VERTEX_FORMAT_COUNT ||
                 attr.vb_index >= vb_count)
                 return nx_render_einval(__LINE__, "ve_fmt_or_vb");
             const nx_cmd_vertex_buffer &buffer = buffers[attr.vb_index];
@@ -756,7 +784,8 @@ int nx_emit_vertex_elements(nx_cmd_buf *c, const nx_cmd_draw_3d *draw, uint32_t 
         }
         GENX(VERTEX_ELEMENT_STATE_pack)(nullptr, ve_dw + 1 + 2 * i, &elem);
     }
-    return nx_cmd_emit_array(c, ve_dw, 1 + 2 * elements);
+    return kXeLp ? nx_cmd_emit_state(c, ve_dw, 1 + 2 * elements)
+                 : nx_cmd_emit_array(c, ve_dw, 1 + 2 * elements);
 }
 
 /* MI_LOAD_REGISTER_IMM 写 L3ALLOC：UBR/RO/DC/All 分配来自 intel_get_l3_config，
@@ -823,8 +852,11 @@ NxPsKsp nx_ps_ksp(const nx_ps_meta &ps, int ksp)
 void nx_fill_sf_clip_viewport(uint8_t *dst, const nx_cmd_draw_3d *d)
 {
     struct GENX(SF_CLIP_VIEWPORT) vp{};
-    const float w = (float)d->width, h = (float)d->height;
-    const float x = (float)d->x, y = (float)d->y;
+    const bool exact = d->have_viewport != 0;
+    const float w = exact ? d->viewport[2] : (float)d->width;
+    const float h = exact ? d->viewport[3] : (float)d->height;
+    const float x = exact ? d->viewport[0] : (float)d->x;
+    const float y = exact ? d->viewport[1] : (float)d->y;
     vp.ViewportMatrixElementm00 = w / 2.0f;
     vp.ViewportMatrixElementm11 = d->flip_y ? -h / 2.0f : h / 2.0f;
     vp.ViewportMatrixElementm22 = 1.0f;
@@ -839,6 +871,19 @@ void nx_fill_sf_clip_viewport(uint8_t *dst, const nx_cmd_draw_3d *d)
     vp.XMaxViewPort = x + w - 1.0f;
     vp.YMinViewPort = y < y + h ? y : y + h;
     vp.YMaxViewPort = (y > y + h ? y : y + h) - 1.0f;
+    if (exact) {
+        vp.ViewportMatrixElementm22 = d->viewport[5] - d->viewport[4];
+        vp.ViewportMatrixElementm32 = d->viewport[4];
+    }
+    if (kXeLp) {
+        /* The rasterizer handles 16K pixels around the target, so only triangles that
+         * leave that area need the clipper.  The scissor cuts the rest. */
+        intel_calculate_guardband_size(0, (float)d->rt.width, 0, (float)d->rt.height,
+                                       vp.ViewportMatrixElementm00, vp.ViewportMatrixElementm11,
+                                       vp.ViewportMatrixElementm30, vp.ViewportMatrixElementm31,
+                                       &vp.XMinClipGuardband, &vp.XMaxClipGuardband,
+                                       &vp.YMinClipGuardband, &vp.YMaxClipGuardband);
+    }
     GENX(SF_CLIP_VIEWPORT_pack)(nullptr, dst, &vp);
 }
 
@@ -1129,6 +1174,10 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(CC_VIEWPORT) vp{};
         vp.MinimumDepth = 0.0f;
         vp.MaximumDepth = 1.0f;
+        if (d->have_viewport) {
+            vp.MinimumDepth = std::min(d->viewport[4], d->viewport[5]);
+            vp.MaximumDepth = std::max(d->viewport[4], d->viewport[5]);
+        }
         GENX(CC_VIEWPORT_pack)(nullptr, state + kOffCCViewport, &vp);
     }
     constexpr enum GENX(3D_Color_Buffer_Blend_Factor) factors[] = {
@@ -1244,6 +1293,14 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
             if (!sw || !sh)
                 return nx_render_einval(__LINE__, "scissor_empty");
         }
+        if (kXeLp) {
+            /* No per-draw drawing rectangle here (it stalls the pipeline), so the scissor
+             * also keeps pixels inside the target. */
+            if (sx >= d->rt.width || sy >= d->rt.height)
+                return nx_render_einval(__LINE__, "viewport_oob");
+            sw = std::min(sw, d->rt.width - sx);
+            sh = std::min(sh, d->rt.height - sy);
+        }
         struct GENX(SCISSOR_RECT) sc{};
         sc.ScissorRectangleXMin = sx;
         sc.ScissorRectangleYMin = sy;
@@ -1294,6 +1351,26 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         ret = nx_pack_emit(c, GENX(PIPELINE_SELECT_length), ps,
                            GENX(PIPELINE_SELECT_pack));
         if (ret) return ret;
+    }
+
+    if (kXeLp && (!skip_sba || !skip_ps))
+        nx_cmd_shadow_reset(c); /* the offsets below get a new meaning */
+
+    /* Reuse the previous draw's record when this one is identical: its pointer packet is
+     * then unchanged too and drops out. */
+    uint32_t dyn_off[5] = { slice_off + kOffCCViewport, slice_off + kOffBlend, slice_off + kOffColorCalc,
+                            slice_off + kOffScissor, slice_off + kOffSFClip };
+    if (kXeLp) {
+        const uint32_t local[5] = { kOffCCViewport, kOffBlend, kOffColorCalc, kOffScissor, kOffSFClip };
+        for (int i = 0; i < 5; i++) {
+            if ((track->dyn_valid & (1u << i)) && memcmp(track->dyn_copy[i], state + local[i], 64) == 0) {
+                dyn_off[i] = track->dyn_off[i];
+                continue;
+            }
+            memcpy(track->dyn_copy[i], state + local[i], 64);
+            track->dyn_off[i] = dyn_off[i];
+            track->dyn_valid |= 1u << i;
+        }
     }
 
     if (!skip_sba) {
@@ -1373,6 +1450,18 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         }
         ret = nx_pipe_control(c, false, false, false, false, false, true, false, true, false);
         if (ret) return ret;
+#if GFX_VERx10 < 125
+        /* Coarse pixel shading stays off, but its state is still fetched relative to the
+         * dynamic state base, so give it an all-zero record as ANV does. */
+        uint8_t *window = state - slice_off;
+        const uint32_t cps_off = use_pool ? kPoolOffCps : kOffCps;
+        memset(window + cps_off, 0, GENX(CPS_STATE_length) * 4);
+        struct GENX(3DSTATE_CPS_POINTERS) cps = { GENX(3DSTATE_CPS_POINTERS_header) };
+        cps.CoarsePixelShadingStateArrayPointer = cps_off;
+        ret = nx_pack_emit(c, GENX(3DSTATE_CPS_POINTERS_length), cps,
+                           GENX(3DSTATE_CPS_POINTERS_pack));
+        if (ret) return ret;
+#endif
     }
 
     /* ---- L3 分配（同一 3D 批内配置不变，仅在批首/切换 pipeline 时发射） ---- */
@@ -1509,6 +1598,10 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(3DSTATE_CLIP) clip = { GENX(3DSTATE_CLIP_header) };
         clip.StatisticsEnable = true;
         clip.EarlyCullEnable = true;
+        if (kXeLp) {
+            clip.APIMode = APIMODE_D3D; /* Metal clips z to 0..w */
+            clip.ForceZeroRTAIndexEnable = true;
+        }
         clip.GuardbandClipTestEnable = true;
         clip.ViewportXYClipTestEnable = true;
         clip.VertexSubPixelPrecisionSelect = _8Bit;
@@ -1530,19 +1623,37 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         sf.VertexSubPixelPrecisionSelect = _8Bit;
         sf.AALineDistanceMode = 1;
         sf.PointWidth = 1.0f;
+        if (kXeLp)
+            sf.LineWidth = 1.0f;
         sf.DerefBlockSize = urb.deref_block_size;
         ret = nx_pack_emit(c, GENX(3DSTATE_SF_length), sf, GENX(3DSTATE_SF_pack));
         if (ret) return ret;
     }
-    if (!skip_ps) {
+    if (!skip_ps || kXeLp) {
         struct GENX(3DSTATE_RASTER) r = { GENX(3DSTATE_RASTER_header) };
         r.ScissorRectangleEnable = true;
-        r.CullMode = CULLMODE_NONE;
-        r.FrontFaceFillMode = FILL_MODE_SOLID;
-        r.BackFaceFillMode = FILL_MODE_SOLID;
+        r.CullMode = d->cull_mode == 1 ? CULLMODE_FRONT
+                   : d->cull_mode == 2 ? CULLMODE_BACK : CULLMODE_NONE;
+        r.FrontWinding = d->front_ccw ? CounterClockwise : Clockwise;
+        r.FrontFaceFillMode = d->fill_lines ? FILL_MODE_WIREFRAME : FILL_MODE_SOLID;
+        r.BackFaceFillMode = d->fill_lines ? FILL_MODE_WIREFRAME : FILL_MODE_SOLID;
         r.ForceMultisampling = 0;
         r.ForcedSampleCount = FSC_NUMRASTSAMPLES_0;
         r.APIMode = 0;
+        if (kXeLp) {
+            r.APIMode = DX101;
+            r.DXMultisampleRasterizationEnable = true;
+            r.ViewportZNearClipTestEnable = !d->depth_clamp;
+            r.ViewportZFarClipTestEnable = !d->depth_clamp;
+        }
+        if (d->depth_bias != 0.0f || d->depth_bias_slope != 0.0f) {
+            r.GlobalDepthOffsetEnableSolid = true;
+            r.GlobalDepthOffsetEnableWireframe = true;
+            r.GlobalDepthOffsetEnablePoint = true;
+            r.GlobalDepthOffsetConstant = d->depth_bias;
+            r.GlobalDepthOffsetScale = d->depth_bias_slope;
+            r.GlobalDepthOffsetClamp = d->depth_bias_clamp;
+        }
         ret = nx_pack_emit(c, GENX(3DSTATE_RASTER_length), r, GENX(3DSTATE_RASTER_pack));
         if (ret) return ret;
     }
@@ -1654,7 +1765,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(3DSTATE_BLEND_STATE_POINTERS) bsp = {
             GENX(3DSTATE_BLEND_STATE_POINTERS_header)
         };
-        bsp.BlendStatePointer = slice_off + kOffBlend;
+        bsp.BlendStatePointer = dyn_off[1];
         bsp.BlendStatePointerValid = true;
         ret = nx_pack_emit(c, GENX(3DSTATE_BLEND_STATE_POINTERS_length), bsp,
                            GENX(3DSTATE_BLEND_STATE_POINTERS_pack));
@@ -1674,7 +1785,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(3DSTATE_CC_STATE_POINTERS) ccp = {
             GENX(3DSTATE_CC_STATE_POINTERS_header)
         };
-        ccp.ColorCalcStatePointer = slice_off + kOffColorCalc;
+        ccp.ColorCalcStatePointer = dyn_off[2];
         ccp.ColorCalcStatePointerValid = true;
         ret = nx_pack_emit(c, GENX(3DSTATE_CC_STATE_POINTERS_length), ccp,
                            GENX(3DSTATE_CC_STATE_POINTERS_pack));
@@ -1729,21 +1840,21 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(3DSTATE_VIEWPORT_STATE_POINTERS_CC) vpcc = {
             GENX(3DSTATE_VIEWPORT_STATE_POINTERS_CC_header)
         };
-        vpcc.CCViewportPointer = slice_off + kOffCCViewport;
+        vpcc.CCViewportPointer = dyn_off[0];
         ret = nx_pack_emit(c, GENX(3DSTATE_VIEWPORT_STATE_POINTERS_CC_length), vpcc,
                            GENX(3DSTATE_VIEWPORT_STATE_POINTERS_CC_pack));
         if (ret) return ret;
         struct GENX(3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP) vpsf = {
             GENX(3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP_header)
         };
-        vpsf.SFClipViewportPointer = slice_off + kOffSFClip;
+        vpsf.SFClipViewportPointer = dyn_off[4];
         ret = nx_pack_emit(c, GENX(3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP_length), vpsf,
                            GENX(3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP_pack));
         if (ret) return ret;
         struct GENX(3DSTATE_SCISSOR_STATE_POINTERS) ssp = {
             GENX(3DSTATE_SCISSOR_STATE_POINTERS_header)
         };
-        ssp.ScissorRectPointer = slice_off + kOffScissor;
+        ssp.ScissorRectPointer = dyn_off[3];
         ret = nx_pack_emit(c, GENX(3DSTATE_SCISSOR_STATE_POINTERS_length), ssp,
                            GENX(3DSTATE_SCISSOR_STATE_POINTERS_pack));
         if (ret) return ret;
@@ -1850,7 +1961,8 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
     }
 
     /* ---- 3DSTATE_DRAWING_RECTANGLE（必须设置，否则默认裁剪到 (0,0)..(0,0)） ---- */
-    {
+    /* Xe-LP: non-pipelined; the context setup opens it fully and the scissor does the work. */
+    if (!kXeLp) {
         struct GENX(3DSTATE_DRAWING_RECTANGLE) dr = {
             GENX(3DSTATE_DRAWING_RECTANGLE_header)
         };
@@ -1870,6 +1982,7 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(3DSTATE_PRIMITIVE_REPLICATION) pr = {
             GENX(3DSTATE_PRIMITIVE_REPLICATION_header)
         };
+        pr.ReplicaMask = kXeLp ? 1 : 0;
         ret = nx_pack_emit(c, GENX(3DSTATE_PRIMITIVE_REPLICATION_length), pr,
                            GENX(3DSTATE_PRIMITIVE_REPLICATION_pack));
         if (ret) return ret;
@@ -1946,6 +2059,18 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
             dinfo.stencil_aux_usage = ISL_AUX_USAGE_NONE;
         }
         dev.isl.emit_depth_stencil_hiz_s(&dev.isl, ds_dw, &dinfo);
+#if GFX_VERx10 < 125
+        /* Re-programming the depth buffer flushes and stalls, so only when it changed. */
+        const uint32_t ds_len = dev.isl.ds.size / 4;
+        bool depth_same = false;
+        if (track->depth_block_len == ds_len && memcmp(track->depth_block, ds_dw, ds_len * 4) == 0)
+            depth_same = true;
+        memcpy(track->depth_block, ds_dw, ds_len * 4);
+        track->depth_block_len = ds_len;
+#endif
+#if GFX_VERx10 < 125
+        if (!depth_same)
+#endif
         ret = nx_cmd_emit_array(c, ds_dw, dev.isl.ds.size / 4);
         if (ret) return ret;
 #if GFX_VERx10 < 125
@@ -1953,7 +2078,8 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         struct GENX(PIPE_CONTROL) pc = { GENX(PIPE_CONTROL_header) };
         pc.PostSyncOperation = WriteImmediateData;
         pc.Address = track->post_sync_addr;
-        ret = nx_pack_emit(c, GENX(PIPE_CONTROL_length), pc, GENX(PIPE_CONTROL_pack));
+        if (!depth_same)
+            ret = nx_pack_emit(c, GENX(PIPE_CONTROL_length), pc, GENX(PIPE_CONTROL_pack));
         if (ret) return ret;
 #endif
     }
@@ -2006,6 +2132,11 @@ extern "C" int nx_cmd_render_draw(nx_cmd_buf *c, const nx_cmd_draw_3d *d)
         ret = nx_pack_emit(c, GENX(PIPE_CONTROL_length), pc, GENX(PIPE_CONTROL_pack));
     }
     return ret;
+}
+
+extern "C" uint32_t nx_cmd_vertex_format_size(nx_cmd_vertex_format f)
+{
+    return f >= NX_VERTEX_FLOAT1 && f < NX_VERTEX_FORMAT_COUNT ? kVertexFormats[f - NX_VERTEX_FLOAT1].size : 0;
 }
 
 extern "C" int nx_cmd_tiled_is_tile4(void)

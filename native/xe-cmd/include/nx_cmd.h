@@ -27,7 +27,25 @@ typedef struct nx_cmd_track {
     uint32_t urb_start[4];
     uint32_t urb_entries[4];
     uint32_t urb_valid;
+    /* Last copy of every pipelined state packet, so an unchanged one is not sent again
+     * (several of them stall the pipeline).  Used on Xe-LP; index = opcode slot. */
+#define NX_CMD_SHADOW_SLOTS 128u
+#define NX_CMD_SHADOW_DWORDS 36u
+    uint32_t shadow_key[NX_CMD_SHADOW_SLOTS];
+    uint32_t shadow_len[NX_CMD_SHADOW_SLOTS];
+    uint32_t shadow[NX_CMD_SHADOW_SLOTS][NX_CMD_SHADOW_DWORDS];
+    uint32_t depth_block[64];
+    uint32_t depth_block_len;
+    /* Dynamic state records of the previous draw and where they live. */
+    uint8_t dyn_copy[5][64];
+    uint32_t dyn_off[5];
+    uint32_t dyn_valid;
+    uint32_t saved_packets;
 } nx_cmd_track;
+/* Forget the shadow copies (after anything that changes what the pointers mean). */
+void nx_cmd_shadow_reset(nx_cmd_buf *c);
+/* Append a state packet unless the same bytes are already in effect. */
+int nx_cmd_emit_state(nx_cmd_buf *c, const uint32_t *dw, size_t n);
 nx_cmd_track *nx_cmd_tracking(nx_cmd_buf *c);
 
 size_t nx_cmd_len(const nx_cmd_buf *c);          /* 当前 dword 数 */
@@ -245,7 +263,23 @@ typedef enum nx_cmd_vertex_format {
     NX_VERTEX_FLOAT4,
     NX_VERTEX_UCHAR4_NORMALIZED,
     NX_VERTEX_USHORT2,
+    /* The remaining Metal formats, in the order of the table in nx_state_render.cpp. */
+    NX_VERTEX_UCHAR2, NX_VERTEX_UCHAR3, NX_VERTEX_UCHAR4, NX_VERTEX_CHAR2, NX_VERTEX_CHAR3, NX_VERTEX_CHAR4,
+    NX_VERTEX_UCHAR2_NORM, NX_VERTEX_UCHAR3_NORM, NX_VERTEX_CHAR2_NORM, NX_VERTEX_CHAR3_NORM, NX_VERTEX_CHAR4_NORM,
+    NX_VERTEX_USHORT3, NX_VERTEX_USHORT4, NX_VERTEX_SHORT2, NX_VERTEX_SHORT3, NX_VERTEX_SHORT4,
+    NX_VERTEX_USHORT2_NORM, NX_VERTEX_USHORT3_NORM, NX_VERTEX_USHORT4_NORM,
+    NX_VERTEX_SHORT2_NORM, NX_VERTEX_SHORT3_NORM, NX_VERTEX_SHORT4_NORM,
+    NX_VERTEX_HALF2, NX_VERTEX_HALF3, NX_VERTEX_HALF4,
+    NX_VERTEX_INT1, NX_VERTEX_INT2, NX_VERTEX_INT3, NX_VERTEX_INT4,
+    NX_VERTEX_UINT1, NX_VERTEX_UINT2, NX_VERTEX_UINT3, NX_VERTEX_UINT4,
+    NX_VERTEX_INT1010102_NORM, NX_VERTEX_UINT1010102_NORM, NX_VERTEX_UCHAR4_NORM_BGRA,
+    NX_VERTEX_UCHAR1, NX_VERTEX_CHAR1, NX_VERTEX_UCHAR1_NORM, NX_VERTEX_CHAR1_NORM,
+    NX_VERTEX_USHORT1, NX_VERTEX_SHORT1, NX_VERTEX_USHORT1_NORM, NX_VERTEX_SHORT1_NORM, NX_VERTEX_HALF1,
+    NX_VERTEX_FLOAT_RG11B10, NX_VERTEX_FLOAT_RGB9E5,
+    NX_VERTEX_FORMAT_COUNT
 } nx_cmd_vertex_format;
+/* Bytes one element of a format occupies; 0 for an unknown one. */
+uint32_t nx_cmd_vertex_format_size(nx_cmd_vertex_format f);
 
 typedef struct nx_cmd_vertex_attribute {
     uint32_t offset;
@@ -424,6 +458,16 @@ typedef struct nx_cmd_draw_3d {
      * address below 4 GiB, 1 KiB aligned.  12.5+ rejects shaders that need it. */
     uint32_t vs_scratch_bytes, ps_scratch_bytes;
     uint64_t vs_scratch_addr, ps_scratch_addr;
+    /* Rasterizer state; all zero = no culling, clockwise front, solid, no bias. */
+    uint8_t cull_mode;              /* 0 none, 1 front, 2 back (MTLCullMode) */
+    uint8_t front_ccw;              /* 1 = counter-clockwise triangles face front */
+    uint8_t fill_lines;             /* MTLTriangleFillModeLines */
+    uint8_t depth_clamp;            /* MTLDepthClipModeClamp */
+    float depth_bias, depth_bias_slope, depth_bias_clamp;
+    /* Exact viewport (x, y, width, height, znear, zfar); used when have_viewport is set,
+     * otherwise x/y/width/height above with depth 0..1. */
+    uint32_t have_viewport;
+    float viewport[6];
     uint32_t has_rt1;               /* 1 = rt1/blend1 有效（color attachment 1） */
     nx_cmd_render_target rt1;
     nx_cmd_blend blend1;

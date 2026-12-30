@@ -38,11 +38,27 @@ jobs:
         run: |
           set +e; xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain; xcrun metal --version; }
           mkdir -p out; xcrun metal -std=metal3.2 -O2 -o out/suite.metallib tests/xelp/suite.metal; ls -la out
-      - name: what this Mac offers for Metal
+      - name: the test program against this Mac's own GPU
         run: |
-          ioreg -rc IOAccelerator -d 1 | grep -E "^\+-o|MetalPluginName|IOClass" | head; system_profiler SPDisplaysDataType | head -20
+          set -e; mkdir -p /tmp/t; xcrun clang -arch x86_64 -fobjc-arc -O2 -mmacosx-version-min=26.0 -o /tmp/t/uji tests/xelp/uji.m -framework Foundation -framework Metal -framework IOKit
+          NX_TEST_SELF=1 /tmp/t/uji out/suite.metallib /tmp/t/self.txt full || true
+      - name: the whole driver without a GPU
+        run: |
+          set +e; cd /tmp/t; rm -f dump.txt
+          NX_NULL_DUMP=/tmp/t/dump.txt NX_LOG=info NX_NO_SHADER_CACHE=1 NX_TEST_SERVICE=IOAccelerator NX_TEST_PLUGIN=/tmp/null/metal/NXMTLDriver ./uji $GITHUB_WORKSPACE/out/suite.metallib /tmp/t/null.txt quick 2>&1 | grep -v "submit:\|  bo\[" | tail -60; echo "rc ${PIPESTATUS[0]}"
+          ls -la dump.txt; xz -9 -k dump.txt; ls -la dump.txt.xz; cp dump.txt.xz $GITHUB_WORKSPACE/out/
+          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | tail -3; for f in ~/Library/Logs/DiagnosticReports/uji*; do [ -f "$f" ] && head -c 6000 "$f"; done
+      - name: Apple's own shaders for this chip
+        run: |
+          set +e; C=/tmp/real/metal/obj; R=$PWD
+          bash tests/xelp/build-cover.sh /tmp/t/nx_cover
+          find /System/Library /usr/lib /Library -name "*.metallib" 2>/dev/null > /tmp/t/libs.txt; wc -l < /tmp/t/libs.txt
+          for g in QuartzCore CoreImage RenderBox SkyLight MetalPerformanceShaders.framework WebKit WebCore CoreUI VectorKit SceneKit; do
+            L=$(grep "/$g" /tmp/t/libs.txt | tr '\n' ' '); [ -n "$L" ] || continue; echo "=== $g"; NX_NO_SHADER_CACHE=1 perl -e 'alarm 900; exec @ARGV' /tmp/t/nx_cover $L 2>/dev/null | tail -22 | cut -c1-200
+          done
       - name: hand over
         if: always()
         run: |
           git config user.name build; git config user.email build@users.noreply.github.com
-          git add -f out/suite.metallib && git commit -q -m "Build test shaders [skip ci]" && git push -q || true
+          mkdir -p out; cp /tmp/t/*.txt out/ 2>/dev/null; rm -f out/dump.txt out/libs.txt
+          git add -f out && git commit -q -m "Build output [skip ci]" && git push -q || true

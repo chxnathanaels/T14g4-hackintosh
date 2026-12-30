@@ -6,6 +6,7 @@
 // 指令选择、寄存器分配、SIMD 选择都在 Mesa intel/compiler 内。
 
 #include "nx_compile.h"
+#include "nx_devinfo.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -69,11 +70,13 @@ struct NxCompiler {
             if (err && errlen) snprintf(err, errlen, "nx_compile: unsupported device");
             return -EINVAL;
         }
-        if (!intel_get_device_info_from_pci_id(dev->pci_device, &devinfo)) {
+        const struct intel_device_info *info = nx_intel_info(dev->pci_device);
+        if (!info) {
             if (err && errlen)
                 snprintf(err, errlen, "nx_compile: unknown PCI id 0x%04x", dev->pci_device);
             return -ENODEV;
         }
+        devinfo = *info;
         static bool debug_once = false;
         if (!debug_once) {
             /* Mesa 的 brw SIMD 选择读取全局 intel_simd；独立进程（非 ANV）要手动初始化。 */
@@ -622,11 +625,10 @@ extern "C" void nx_devinfo_init_arc130t(nx_devinfo *d)
 
 extern "C" int nx_devinfo_init_from_pci(nx_devinfo *d, uint32_t pci_device)
 {
-    struct intel_device_info info;
-    memset(&info, 0, sizeof(info));
-    if (!d || !intel_get_device_info_from_pci_id((int)pci_device, &info))
+    const struct intel_device_info *info = d ? nx_intel_info(pci_device) : nullptr;
+    if (!info)
         return -ENODEV;
-    if (info.verx10 != NX_GFX_VERX10)
+    if (info->verx10 != NX_GFX_VERX10)
         return -ENOTSUP; /* this build speaks another generation's command set */
     if (pci_device == 0x7D51) {
         nx_devinfo_init_arc130t(d);
@@ -635,9 +637,9 @@ extern "C" int nx_devinfo_init_from_pci(nx_devinfo *d, uint32_t pci_device)
     memset(d, 0, sizeof(*d));
     d->pci_vendor = 0x8086;
     d->pci_device = (uint16_t)pci_device;
-    d->graphics_ver = (uint16_t)(info.verx10 * 10);
-    d->xe_cores = (uint16_t)info.subslice_total;
-    d->eu_count = (uint16_t)(info.subslice_total * info.max_eus_per_subslice);
+    d->graphics_ver = (uint16_t)(info->verx10 * 10);
+    d->xe_cores = (uint16_t)info->subslice_total;
+    d->eu_count = (uint16_t)intel_device_info_eu_total(info);
     return 0;
 }
 
@@ -645,20 +647,15 @@ extern "C" const char *nx_devinfo_name(const nx_devinfo *d)
 {
     if (d && d->pci_device == 0x7D51)
         return "Intel Arc 130T";
-    static struct intel_device_info info;
-    if (!d || !intel_get_device_info_from_pci_id(d->pci_device, &info))
-        return "Intel GPU";
+    const struct intel_device_info *info = d ? nx_intel_info(d->pci_device) : nullptr;
     /* "Intel(R) Iris(R) Xe Graphics (RPL-U)" */
-    return info.name[0] ? info.name : "Intel GPU";
+    return info && info->name[0] ? info->name : "Intel GPU";
 }
 
 extern "C" uint32_t nx_devinfo_default_urb_kb(const nx_devinfo *d)
 {
-    struct intel_device_info info;
-    memset(&info, 0, sizeof(info));
-    if (!d || !intel_get_device_info_from_pci_id(d->pci_device, &info))
-        return 0;
-    return info.urb.size;
+    const struct intel_device_info *info = d ? nx_intel_info(d->pci_device) : nullptr;
+    return info ? info->urb.size : 0;
 }
 
 namespace {
@@ -701,13 +698,12 @@ extern "C" uint32_t nx_mocs_default(const nx_devinfo *dev)
 {
     if (!dev || dev->pci_vendor != 0x8086)
         return 1;
-    struct intel_device_info devinfo;
-    memset(&devinfo, 0, sizeof(devinfo));
-    if (!intel_get_device_info_from_pci_id(dev->pci_device, &devinfo))
+    const struct intel_device_info *devinfo = nx_intel_info(dev->pci_device);
+    if (!devinfo)
         return 1;
     struct isl_device isl_dev;
     memset(&isl_dev, 0, sizeof(isl_dev));
-    isl_device_init(&isl_dev, &devinfo);
+    isl_device_init(&isl_dev, devinfo);
     return isl_mocs(&isl_dev, 0, false);
 }
 

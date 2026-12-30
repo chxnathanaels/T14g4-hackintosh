@@ -51,13 +51,56 @@ extern "C" void nx_cmd_reset(nx_cmd_buf *c)
 {
     if (c) {
         c->len = 0;
-        memset(&c->track, 0, sizeof(c->track));
+        c->track.post_sync_addr = 0;
+        c->track.urb_valid = 0;
+        c->track.saved_packets = 0;
+        nx_cmd_shadow_reset(c);
     }
 }
 
 extern "C" nx_cmd_track *nx_cmd_tracking(nx_cmd_buf *c)
 {
     return c ? &c->track : NULL;
+}
+
+extern "C" void nx_cmd_shadow_reset(nx_cmd_buf *c)
+{
+    if (!c)
+        return;
+    memset(c->track.shadow_key, 0, sizeof(c->track.shadow_key));
+    c->track.depth_block_len = 0;
+    c->track.dyn_valid = 0;
+}
+
+extern "C" int nx_cmd_emit_state(nx_cmd_buf *c, const uint32_t *dw, size_t n)
+{
+    /* GFXPIPE 3DSTATE_*: type 3, subtype 3, opcode 0 or 1. */
+    const uint32_t h = n ? dw[0] : 0;
+    const bool state = (h >> 27) == 0xfu && ((h >> 24) & 7u) <= 1u;
+    if (!c || !state || n > NX_CMD_SHADOW_DWORDS)
+        return nx_cmd_emit_array(c, dw, n);
+    /* 3DSTATE_VF_INSTANCING programs one vertex element at a time. */
+    uint32_t key = (h >> 16) | 0x10000u;
+    if ((h >> 16) == 0x7849u)
+        key |= ((dw[1] & 0x3fu) + 1u) << 20;
+    uint32_t slot = (key * 2654435761u) >> 25;
+    nx_cmd_track &t = c->track;
+    for (uint32_t probe = 0; probe < NX_CMD_SHADOW_SLOTS; probe++) {
+        if (!t.shadow_key[slot] || t.shadow_key[slot] == key)
+            break;
+        slot = (slot + 1) % NX_CMD_SHADOW_SLOTS;
+    }
+    if (t.shadow_key[slot] == key && t.shadow_len[slot] == n &&
+        memcmp(t.shadow[slot], dw, n * 4) == 0) {
+        t.saved_packets++;
+        return 0;
+    }
+    if (!t.shadow_key[slot] || t.shadow_key[slot] == key) {
+        t.shadow_key[slot] = key;
+        t.shadow_len[slot] = (uint32_t)n;
+        memcpy(t.shadow[slot], dw, n * 4);
+    }
+    return nx_cmd_emit_array(c, dw, n);
 }
 
 extern "C" size_t nx_cmd_len(const nx_cmd_buf *c)

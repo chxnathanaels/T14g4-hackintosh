@@ -390,6 +390,29 @@ nx_cmd_sampler nx_cmd_sampler_from_mtl(NXSamplerState *s)
     _haveViewport = YES;
 }
 
+- (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
+{
+    if (viewports && count)
+        [self setViewport:viewports[0]];
+}
+
+- (void)setScissorRects:(const MTLScissorRect *)rects count:(NSUInteger)count
+{
+    if (rects && count)
+        [self setScissorRect:rects[0]];
+}
+
+- (void)setCullMode:(MTLCullMode)mode { _raster.cull = (uint8_t)mode; }
+- (void)setFrontFacingWinding:(MTLWinding)winding { _raster.front_ccw = winding == MTLWindingCounterClockwise; }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { _raster.fill_lines = mode == MTLTriangleFillModeLines; }
+- (void)setDepthClipMode:(MTLDepthClipMode)mode { _raster.depth_clamp = mode == MTLDepthClipModeClamp; }
+- (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp
+{
+    _raster.bias = bias;
+    _raster.slope = slope;
+    _raster.clamp = clamp;
+}
+
 - (void)setScissorRect:(MTLScissorRect)rect
 {
     _scissor = rect;
@@ -490,6 +513,7 @@ nx_cmd_sampler nx_cmd_sampler_from_mtl(NXSamplerState *s)
     d.scissor = _scissor;
     d.haveScissor = _haveScissor;
     memcpy(d.blendColor, _blendColor, sizeof(d.blendColor));
+    d.raster = _raster;
     return &d;
 }
 
@@ -1514,10 +1538,18 @@ int nx_render_batch_flush(nx_render_batch *b, NSError **err)
         }
         uint32_t vx = 0, vy = 0, vw = rt.width, vh = rt.height;
         if (dr.haveViewport) {
-            vx = (uint32_t)lround(dr.viewport.originX);
-            vy = (uint32_t)lround(dr.viewport.originY);
-            vw = (uint32_t)lround(dr.viewport.width);
-            vh = (uint32_t)lround(dr.viewport.height);
+            /* The transform uses the exact values; these only bound the pixels it can hit. */
+            const double x0 = std::max(0.0, floor(dr.viewport.originX));
+            const double y0 = std::max(0.0, floor(dr.viewport.originY));
+            const double x1 = ceil(dr.viewport.originX + dr.viewport.width);
+            const double y1 = ceil(dr.viewport.originY + dr.viewport.height);
+            if (!(dr.viewport.width > 0) || !(dr.viewport.height > 0) || !(x1 > x0) || !(y1 > y0) ||
+                x0 >= rt.width || y0 >= rt.height)
+                continue; /* nothing of it is on the target */
+            vx = (uint32_t)x0;
+            vy = (uint32_t)y0;
+            vw = (uint32_t)std::min(x1 - x0, (double)rt.width);
+            vh = (uint32_t)std::min(y1 - y0, (double)rt.height);
         }
         if (!vw || !vh || vx >= rt.width || vy >= rt.height) {
             nx_fail(err, @"NativeXe: invalid viewport");
@@ -2528,6 +2560,23 @@ int nx_render_batch_flush(nx_render_batch *b, NSError **err)
             d.scissor_height = sh;
         }
         d.blend = job.ps->_blend;
+        if (job.draw) {
+            const nx_mtl_raster &r = job.draw->raster;
+            d.cull_mode = r.cull;
+            d.front_ccw = r.front_ccw;
+            d.fill_lines = r.fill_lines;
+            d.depth_clamp = r.depth_clamp;
+            d.depth_bias = r.bias;
+            d.depth_bias_slope = r.slope;
+            d.depth_bias_clamp = r.clamp;
+            if (job.draw->haveViewport) {
+                const MTLViewport &v = job.draw->viewport;
+                d.have_viewport = 1;
+                const double f[6] = { v.originX, v.originY, v.width, v.height, v.znear, v.zfar };
+                for (int k = 0; k < 6; k++)
+                    d.viewport[k] = (float)f[k];
+            }
+        }
         nx_bo *job_bos[128] = {};
         size_t job_nbos = 0;
         nx_add_render_bo(job_bos, &job_nbos, job.ps->_vs_bo);
