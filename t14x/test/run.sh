@@ -13,6 +13,8 @@ X
 cat >"$W/bin/sysctl" <<X
 #!/bin/bash
 [ -e "$W/hung" ] && { [ "\$2" = debug.xeaccelfb ] && echo 0; exit 0; }
+[ "\$1" != debug.xegfx_vm_loose=1 ] || { [ ! -f "$W/loose" ] || echo 1 >"$W/loose"; exit; }
+[ "\$2" != debug.xegfx_vm_loose ] || { cat "$W/loose" 2>/dev/null; exit; }
 case "\$2" in debug.xeaccelfb) echo 1;; debug.xefb_hdmi) echo 2;; debug.xeaccel_iop_ok) echo 500;; esac
 X
 printf '#!/bin/bash\necho 174\n' >"$W/bin/pgrep"; printf '#!/bin/bash\necho "$0 $*" >>"%s/off"\n' "$W" | tee "$W/bin/reboot" >"$W/bin/shutdown"; chmod +x "$W"/bin/*
@@ -67,4 +69,8 @@ again "update, hangs, NVRAM stored"; updated none; start hangsave yes; start goo
 again "update, hung and shut down";  updated job; start hangterm yes; start good no; is one "the start after"
 again "update, HDMI off";            updated job; printf 'xegfx-hdmi-auto=0\nxegfx-hdmi-go=0\n' >"$W/disk"; start hang off; start good off; is one "the start after"; updated job; start good off; is two "came through"; has no "$V/trial" "no longer on trial"
 again "way back cut short, by hand"; updated job; mv "$W/Library/Extensions/A.kext" "$W/gone"; mv "$V/before/1" "$W/Library/Extensions/A.kext"; /bin/bash "$V/back.sh" >/dev/null; is one "after back.sh"; if /bin/bash "$V/back.sh" >/dev/null; then echo "FAIL twice"; bad=1; else echo "ok   a second time: nothing to do"; fi
+lo() { local g; g=$(cat "$W/loose" 2>/dev/null); if [ "$g" = "$1" ]; then echo "ok   $2: loose ${1:-not there}"; else echo "FAIL $2: loose '$g', not '$1'"; bad=1; fi; echo 0 >"$W/loose"; }
+again "memory without contiguous blocks"; mkdir -p "$V"; rm -f "$V/trial"; start good yes; lo "" "a driver that does not know it"
+start good yes; lo 1 "with HDMI"; start hang yes; lo 0 "a start that hangs"; start good not; lo 1 "the start after it"; printf 'xegfx-hdmi-auto=0\nxegfx-hdmi-go=0\n' >"$W/disk"; start good off; lo 1 "HDMI off"
+touch "$V/no-loose"; start good off; lo 0 "told not to"; rm "$V/no-loose"; updated job; echo 0 >"$W/loose"; start good off; lo 1 "the first start of an update"; has no "$V/trial" "no longer on trial"
 [ $bad = 0 ] && echo "starts: all right" || echo "starts: FAILED"; rm -rf "$W"; exit $bad

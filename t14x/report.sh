@@ -12,7 +12,7 @@ R=${T_ROOT:-}; B=$R/Library/XeGfx-G15; S=$B/hdmi; V=$B/t14; LD=$R/Library/Launch
   echo "== displays"; ioreg -lw0 -r -c IODisplayConnect | grep -E '\+-o|DisplayProductID|DisplayVendorID' | cut -c1-200; system_profiler SPDisplaysDataType 2>/dev/null
   echo "== service"; sysctl debug 2>/dev/null | grep -E 'xegfx_agdc|xeaccel(fb|_iop|_heads|_pipe|_igpu)|xefb_(power|sleep_info)' | cut -c1-600
   echo "== sound"; ioreg -lw0 -r -c IOHDACodecDevice -d1 | grep -E 'IOHDACodec(VendorID|Address)' ; ioreg -rc IOAudioEngine -d1 | grep -E 'IOAudioEngineDescription|\+-o' | cut -c1-160
-  echo "== frames"; sysctl debug 2>/dev/null | grep -E 'xegfx_(pm_info|spin|busy|freq|pages)|xeaccel_boost' | cut -c1-900; pmset -g log 2>/dev/null | grep -E ' (Sleep|Wake|DarkWake) ' | tail -12 | cut -c1-180
+  echo "== frames"; sysctl debug 2>/dev/null | grep -E 'xegfx_(pm_info|spin|busy|freq|pages|vm_loose|vm_trace|revive)|xeaccel_boost' | cut -c1-900; pmset -g log 2>/dev/null | grep -E ' (Sleep|Wake|DarkWake) ' | tail -12 | cut -c1-180
   echo "== log"; dmesg 2>/dev/null | grep -iE 'XeGfxIntelFB|XeGfxAccel|NVAccel|agdc|IOG' | tail -250
   log show --last 20m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "XeGfxIntelFB: hdmi"' 2>/dev/null | tail -120
   # the starts before this one, as XeGfx's own log script kept them: the last one that hung is here

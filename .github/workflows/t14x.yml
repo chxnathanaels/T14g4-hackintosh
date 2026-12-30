@@ -3,6 +3,7 @@ on: {push: {branches: [xegfx-031]}}
 permissions: {contents: write}
 env:
   X31: e847eebdba584026c7849f8c69667d1268e6f5f5bca81eaf935cb8d898b39299
+  X32: 589e3cf6175bac56cb120c8e68a9719ddb77f2967ffd6b8f30b4147524413c08
   X30: 479838486bbcc02e80e1ccafb9e1095ef11fff6f4458f6f876eaed01f0999879
 jobs:
   translator:
@@ -72,7 +73,7 @@ jobs:
       - name: sources
         run: |
           set -e; cd $RUNNER_TEMP; R=https://github.com/rodgod-rr/XeGfx-intel-drivers; sw_vers; xcrun clang --version | head -1
-          for v in "0.3.0 $X30" "0.3.1 $X31"; do set -- $v; curl -fsSL -o x.zip $R/releases/download/v$1/XeGfx-$1.zip; echo "$2  x.zip" | shasum -a 256 -c; unzip -q x.zip; done; xattr -cr XeGfx-0.3.*
+          for v in "0.3.0 $X30" "0.3.1 $X31"; do set -- $v; curl -fsSL -o x.zip $R/releases/download/v$1/XeGfx-$1.zip; echo "$2  x.zip" | shasum -a 256 -c; unzip -q x.zip; done; curl -fsSL -o x.zip $R/releases/download/v0.3.2-beta.2/XeGfx-0.3.2-beta.2.zip; echo "$X32  x.zip" | shasum -a 256 -c; unzip -q x.zip; xattr -cr XeGfx-0.3.*
           git clone -q --depth 1 -b v0.3.1 $R.git xg; git -C xg log -1 --format='%h %s'; cp -R xg base; git -C xg apply --whitespace=nowarn $GITHUB_WORKSPACE/t14x/xegfx-0.3.1-t14.patch; git -C xg add -A; git -C xg diff --cached --stat | tail -3
           git clone -q --depth 1 -b 615.78.08 https://github.com/NVIDIA/open-gpu-kernel-modules.git ogkm; git clone -q --depth 1 -b v1.4.335 https://github.com/KhronosGroup/Vulkan-Headers
       - name: the simulated chip, the locks, the start rule and whole sequences of starts
@@ -95,7 +96,7 @@ jobs:
       - name: package
         run: |
           set -e; cd $RUNNER_TEMP; W=$GITHUB_WORKSPACE/t14x; O=XeGfx-0.3.1; mkdir -p H/pkg/kexts; P=H/pkg
-          for f in NVMTLDriverXe.bundle nvmtl-xe licenses VERSAO guarda.sh instalar.sh xgprobe mtlprobe mtlbench xegfx-mux LICENSE NOTICE; do ditto $O/$f $P/$f; done; ditto $O/kexts/XeGfx.kext $P/kexts/XeGfx.kext
+          for f in NVMTLDriverXe.bundle nvmtl-xe licenses VERSAO guarda.sh instalar.sh xgprobe mtlprobe mtlbench xegfx-mux LICENSE NOTICE; do ditto $O/$f $P/$f; done; ditto XeGfx-0.3.2-beta.2/kexts/XeGfx.kext $P/kexts/XeGfx.kext   # the memory part of the author's next version (panic of 30 December); ours call it by the same names
           for k in XeGfxAccel XeGfxAGDC XeGfxIntelFB; do ditto "$(dirname $(dirname $(dirname $(find out-xg -path "*$k.kext/Contents/MacOS/$k"))))" $P/kexts/$k.kext; done
           cp plug-xg $P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe; cp $GITHUB_WORKSPACE/xlate/libnvmtl_translate.dylib $P/nvmtl-xe/; xattr -cr H
           for k in $P/kexts/*.kext $P/nvmtl-xe/libnvmtl_translate.dylib $P/NVMTLDriverXe.bundle; do codesign -f -s - $k; codesign --verify --strict $k; done
