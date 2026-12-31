@@ -1,0 +1,20 @@
+name: IntelHybridCores off and on
+on: {push: {branches: [hybrid-off]}}
+permissions: {contents: write}
+jobs:
+  test:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -u; git fetch -q --depth 1 origin wifi-sleep:w; R=$RUNNER_TEMP/r; mkdir -p $R/bin T14-Hybrid; cp hyb/hybrid.sh T14-Hybrid/
+          curl -fsSLo oc.zip https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip; unzip -qo oc.zip 'Utilities/ocvalidate/*' -d ocr; cp ocr/Utilities/ocvalidate/ocvalidate T14-Hybrid/; ditto -c -k --keepParent T14-Hybrid T14-Hybrid.zip; mkdir uz; ditto -x -k T14-Hybrid.zip uz
+          M=$R/efi; mkdir -p $M/EFI/OC/Kexts; git show w:EFI/OC/config.plist >$M/EFI/OC/config.plist; mkdir k; git archive w EFI/OC/Kexts/IntelHybridCores.kext | tar x -C $M
+          c=$M/EFI/OC/config.plist; i=0; while b=$(/usr/libexec/PlistBuddy -c "Print :Kernel:Add:$i:BundlePath" $c 2>/dev/null); do [ "$b" != IntelHybridCores.kext ] || break; i=$((i+1)); done; plutil -replace Kernel.Add.$i.Enabled -bool true $c; cp $c $R/asli
+          t() { printf '#!/bin/bash\n%s\n' "$2" >$R/bin/$1; chmod 755 $R/bin/$1; }; t diskutil "case \$1 in info) echo '   Mount Point:   $M'; echo '   Disk / Partition UUID:   AAAA-BB';; esac"; t nvram 'exit 1'
+          go() { sudo T_BIN=$R/bin T_PARTS=disk0s1 /bin/bash uz/T14-Hybrid/hybrid.sh "$@" 2>&1; }; bad=0; ok() { [ $1 = 0 ] && echo "ok   $2" || { echo "FAIL $2"; bad=1; }; }; e() { /usr/libexec/PlistBuddy -c "Print :Kernel:Add:$i:Enabled" $c; }
+          o=$(go mati); [ "$(e)" = false ] && echo "$o" | grep -q SELESAI; ok $? "mati: $o"; [ "$(plutil -convert xml1 -o - $c | diff - <(plutil -convert xml1 -o - $R/asli) | grep -c '^[<>]')" = 2 ]; ok $? "cuma satu baris berubah"; T14-Hybrid/ocvalidate $c | tail -2
+          o=$(go mati); echo "$o" | grep -q "Sudah mati"; ok $? "mati lagi: $o"; o=$(go nyala); plutil -convert xml1 -o - $c | cmp - <(plutil -convert xml1 -o - $R/asli); ok $? "nyala, sama seperti semula: $o"
+          touch $M/EFI/OC/vault.plist; o=$(go mati); [ "$(e)" = true ]; ok $? "vault: $o"; rm $M/EFI/OC/vault.plist; mv $c $c.x; o=$(go mati); echo "$o" | grep -q BERHENTI; ok $? "tanpa config: $o"; go cek; [ $bad = 0 ] || exit 1
+          git init -q pub; cp T14-Hybrid.zip pub; cd pub; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/hybrid-off-out
