@@ -38,7 +38,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSURL *m = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"]; NSWorkspaceOpenConfiguration *o = [NSWorkspaceOpenConfiguration configuration];
     BOOL sp = !strcmp(k, "space"), mi = !strcmp(k, "mission"), ke = !strcmp(k, "kecil"); if (!sp && !mi && !ke && strcmp(k, "diam")) return 3;
     NSURL *me = NSBundle.mainBundle.bundleURL, *you = [[me URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"Pasangan.app"];
-    if (sp) { for (int i = 0; i < 3; i++) [w[i] orderOut:nil]; [x toggleFullScreen:nil]; spin(3000); NSWorkspaceOpenConfiguration *p = [NSWorkspaceOpenConfiguration configuration]; p.arguments = @[@"pasangan", [NSString stringWithFormat:@"%d", getpid()]];
+    if (sp) { for (int i = 0; i < 3; i++) [w[i] orderOut:nil]; spin(500); __block int full = 0; [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidEnterFullScreenNotification object:x queue:nil usingBlock:^(NSNotification *n) { full = 1; }];
+      for (int k = 0; k < 2 && !full; k++) { if (!(x.styleMask & NSWindowStyleMaskFullScreen)) [x toggleFullScreen:nil]; for (int i = 0; i < 40 && !full; i++) spin(200); } printf("PENUH %d\n", full); spin(1000); NSWorkspaceOpenConfiguration *p = [NSWorkspaceOpenConfiguration configuration]; p.arguments = @[@"pasangan", [NSString stringWithFormat:@"%d", getpid()]];
       [NSWorkspace.sharedWorkspace openApplicationAtURL:you configuration:p completionHandler:nil]; spin(3000); } else spin(2000);
     spaces = 0; puts("MULAI"); fflush(stdout); long f = shown(); double b = now();
     while (now() - b < secs * 1000 || (acts & 1)) {

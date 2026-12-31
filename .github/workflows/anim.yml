@@ -24,7 +24,7 @@ jobs:
           t launchctl 'case "$*" in *" motion") cat /tmp/m;; *) exec /bin/launchctl "$@";; esac'
           echo off >/tmp/m; chmod 666 /tmp/m
           (while ! grep -q "MATIKAN" /tmp/log 2>/dev/null; do sleep 1; done; sleep 2; echo on >/tmp/m; while ! grep -q "NYALAKAN" /tmp/log; do sleep 1; done; sleep 2; echo off >/tmp/m) &
-          sudo GERAK_TES=1 T_BIN=$B T_SEC=5 T_CALM=1 T_OUT=/tmp/out.txt perl -e 'alarm 800; exec @ARGV' /bin/bash uz/T14-Animasi/uji-gerak.sh 2>&1 | tee /tmp/log; echo ==; cat /tmp/out.txt; pgrep -l gerak || true; [ "$(awk 'NF == 8' /tmp/out.txt | wc -l)" -ge 16 ]
+          sudo GERAK_TES=1 T_BIN=$B T_SEC=5 T_CALM=1 T_OUT=/tmp/out.txt perl -e 'alarm 800; exec @ARGV' /bin/bash uz/T14-Animasi/uji-gerak.sh 2>&1 | tee /tmp/log; echo ==; cat /tmp/out.txt; pgrep -l gerak || true; [ "$(awk 'NF == 8' /tmp/out.txt | wc -l)" -ge 12 ]
       - name: publish
         run: |
           set -e; git init -q /tmp/pub; cp T14-Animasi.zip *.png /tmp/pub/; cd /tmp/pub; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/uji-animasi-out

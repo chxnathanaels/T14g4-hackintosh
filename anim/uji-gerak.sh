@@ -19,9 +19,9 @@ tunggu() {     # on or off
 { date; echo "macOS $(sw_vers -productVersion) | $(pmset -g batt | tail -1)"; } >"$O"
 satu() {       # setting round movement
   local i q; : >"$T/g"; chmod 666 "$T/g"; as open -n -W --stdout "$T/g" ${GERAK_TES:+--env GERAK_TES=1} "$A/Gerak.app" --args "r-$3" $((S + 4)) & q=$!
-  for i in $(seq 1 100); do grep -q MULAI "$T/g" && break; sleep 0.25; done; sleep 1
+  for i in $(seq 1 120); do grep -q MULAI "$T/g" && break; sleep 0.25; done; sleep 1
   powermetrics -n 1 -i $((S * 1000)) --samplers cpu_power,tasks >"$T/p" 2>/dev/null; wait $q
-  awk -v s="$1" -v r="$2" -v k="$3" 'FNR == NR { if ($1 == "GERAK") { n = $2; f = $4; sp = $6 } next } $1 == "WindowServer" { w = $3 / 10 } /package power/ { p = $NF; sub(/W/, "", p) } END { if (n == "" || p == "" || w == "") { print s, r, k, "gagal"; exit } print s, r, k, p, w, f, n, sp }' "$T/g" "$T/p" >>"$O"; printf '.'; }
+  awk -v s="$1" -v r="$2" -v k="$3" 'FNR == NR { if ($1 == "GERAK") { n = $2; f = $4; sp = $6 } next } $1 == "WindowServer" { w = $3 / 10 } /package power/ { p = $NF; sub(/W/, "", p) } END { if (n == "" || p == "" || w == "") { print s, r, k, "gagal"; exit } if (k == "space" && sp + 0 < n / 2) { print s, r, k, "space tidak berpindah", sp, "dari", n; exit } print s, r, k, p, w, f, n, sp }' "$T/g" "$T/p" >>"$O"; printf '.'; }
 ronde() { tunggu "$1"; printf 'Putaran %s dari 4, %s ' "$2" "$([ "$1" = on ] && echo "animasi nyala" || echo "Reduce motion")"; for k in diam kecil mission space; do satu "$1" "$2" $k; done; echo; }
 echo "Sekitar 9 menit. Jendela akan bergerak sendiri, jangan sentuh laptopnya kecuali diminta."; caffeinate -dis -t 1500 & CAF=$!
 X=$(animasi); [ "$X" = on ] && Y=off || Y=on; sleep "${T_CALM:-3}"
