@@ -1,0 +1,28 @@
+name: animations against Reduce motion
+on: {push: {branches: [uji-animasi]}}
+permissions: {contents: write}
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        run: |
+          set -e; mkdir T14-Animasi; clang -Wall -arch x86_64 -mmacosx-version-min=26.0 -O2 -fobjc-arc -framework Cocoa anim/gerak.m -o T14-Animasi/gerak; cp anim/uji-gerak.sh T14-Animasi/; chmod 755 T14-Animasi/*; ditto -c -k --keepParent T14-Animasi T14-Animasi.zip; mkdir uz; ditto -x -k T14-Animasi.zip uz
+      - name: the movements really happen
+        run: |
+          export GERAK_TES=1; cd uz/T14-Animasi; ./gerak motion
+          for k in diam kecil mission space; do echo "== $k"; (for i in 1 2 3 4 5 6; do sleep 1.7; screencapture -x $GITHUB_WORKSPACE/$k$i.png; done) & perl -e 'alarm 60; exec @ARGV' ./gerak r-$k 10; echo "exit $?"; wait; done
+      - name: the whole script
+        run: |
+          B=$RUNNER_TEMP/b; mkdir $B; t() { printf '#!/bin/bash\n%s\n' "$2" >$B/$1; chmod 755 $B/$1; }
+          t pmset "echo \"Now drawing from 'Battery Power'\""; t powermetrics 'sleep 3; echo "Intel energy model derived package power (CPUs+GT+SA): 2.50W"; echo "WindowServer   174    234.28    76.15"'; t open 'exit 0'
+          # the runner cannot flip the real setting reliably, so "motion" is answered by a wrapper, the rest by the real tool
+          mv uz/T14-Animasi/gerak uz/T14-Animasi/gerak.asli; echo off > /tmp/m; chmod 666 /tmp/m
+          printf '#!/bin/bash\nif [ "$1" = motion ]; then cat /tmp/m; else exec "$(dirname "$0")/gerak.asli" "$@"; fi\n' > uz/T14-Animasi/gerak
+          (while ! grep -q "MATIKAN" /tmp/log 2>/dev/null; do sleep 1; done; sleep 2; echo on >/tmp/m; while ! grep -q "NYALAKAN" /tmp/log; do sleep 1; done; sleep 2; echo off >/tmp/m) &
+          sudo GERAK_TES=1 T_BIN=$B T_SEC=3 T_CALM=1 T_OUT=/tmp/out.txt perl -e 'alarm 600; exec @ARGV' /bin/bash uz/T14-Animasi/uji-gerak.sh 2>&1 | tee /tmp/log; echo ==; cat /tmp/out.txt; [ "$(awk 'NF == 8' /tmp/out.txt | wc -l)" -ge 16 ]
+      - name: publish
+        run: |
+          set -e; git init -q /tmp/pub; cp T14-Animasi.zip *.png /tmp/pub/; cd /tmp/pub; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/uji-animasi-out
