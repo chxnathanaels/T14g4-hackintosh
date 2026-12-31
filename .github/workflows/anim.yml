@@ -15,7 +15,7 @@ jobs:
       - name: the movements really happen
         run: |
           cd uz/T14-Animasi
-          for k in diam kecil mission space; do echo "== $k"; : >/tmp/g; (while ! grep -q MULAI /tmp/g; do sleep .2; done; for i in 1 2 3 4 5 6; do sleep .9; screencapture -x $GITHUB_WORKSPACE/$k$i.png; done) & perl -e 'alarm 90; exec @ARGV' open -n -W --stdout /tmp/g --env GERAK_TES=1 $PWD/Gerak.app --args r-$k 10; echo "exit $?"; cat /tmp/g; pgrep -l gerak; kill %1 2>/dev/null; done
+          for k in diam kecil mission space; do echo "== $k"; : >/tmp/g; (while ! grep -q MULAI /tmp/g; do sleep .2; done; for i in 1 2 3 4 5 6; do sleep .9; screencapture -x $GITHUB_WORKSPACE/$k$i.png; done) & perl -e 'alarm 90; exec @ARGV' open -n -W --stdout /tmp/g --env GERAK_TES=1 $PWD/Gerak.app --args r-$k 10; echo "exit $?"; cat /tmp/g; pgrep -l gerak || true; wait; done
       - name: the whole script
         run: |
           B=$RUNNER_TEMP/b; mkdir $B; t() { printf '#!/bin/bash\n%s\n' "$2" >$B/$1; chmod 755 $B/$1; }
@@ -24,7 +24,7 @@ jobs:
           t launchctl 'case "$*" in *" motion") cat /tmp/m;; *) exec /bin/launchctl "$@";; esac'
           echo off >/tmp/m; chmod 666 /tmp/m
           (while ! grep -q "MATIKAN" /tmp/log 2>/dev/null; do sleep 1; done; sleep 2; echo on >/tmp/m; while ! grep -q "NYALAKAN" /tmp/log; do sleep 1; done; sleep 2; echo off >/tmp/m) &
-          sudo GERAK_TES=1 T_BIN=$B T_SEC=5 T_CALM=1 T_OUT=/tmp/out.txt perl -e 'alarm 800; exec @ARGV' /bin/bash uz/T14-Animasi/uji-gerak.sh 2>&1 | tee /tmp/log; echo ==; cat /tmp/out.txt; pgrep -l gerak; [ "$(awk 'NF == 8' /tmp/out.txt | wc -l)" -ge 16 ]
+          sudo GERAK_TES=1 T_BIN=$B T_SEC=5 T_CALM=1 T_OUT=/tmp/out.txt perl -e 'alarm 800; exec @ARGV' /bin/bash uz/T14-Animasi/uji-gerak.sh 2>&1 | tee /tmp/log; echo ==; cat /tmp/out.txt; pgrep -l gerak || true; [ "$(awk 'NF == 8' /tmp/out.txt | wc -l)" -ge 16 ]
       - name: publish
         run: |
           set -e; git init -q /tmp/pub; cp T14-Animasi.zip *.png /tmp/pub/; cd /tmp/pub; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/uji-animasi-out
