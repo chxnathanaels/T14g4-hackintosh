@@ -1,0 +1,64 @@
+his ab8688febf2ccc78 16706736 bytes
+old 006a71b4dd80eb58 16699944 bytes
+new c44fd676c7ce07eb 16706568 bytes
+-- exp, his against the same source built here:
+-- exp, that against new:
+1373a1374,1375
+> __ZN6ItlIwx11t14KeepsNicEP9iwx_softc
+> __ZN6ItlIwx11tsleep_nsecEPviPKci
+1412a1415
+> __ZN6ItlIwx12t14FreshStopEP9iwx_softc
+1492a1496
+> __ZN6ItlIwx14t14FirmwareByeEP9iwx_softc
+1519a1524
+> __ZN6ItlIwx15t14LeaveNetworkEP9iwx_softc
+1807a1813
+> __ZN6ItlIwx8wakeupOnEPv
+1824a1831
+> __ZN6ItlIwx9t14CausesEP9iwx_softc
+1966a1974,1976
+> _sysctl__debug_itlwm_bye
+> _sysctl__debug_itlwm_bye_log
+> _sysctl__debug_itlwm_bye_ms
+-- imp, his against the same source built here:
+-- imp, that against new:
+3a4
+> ___memmove_chk
+763a765,769
+> _sysctl__debug_children
+> _sysctl_handle_int
+> _sysctl_handle_string
+> _sysctl_register_oid
+> _sysctl_unregister_oid
+-- plist, his against new:
+6c6
+< 	<string>25G332</string>
+---
+> 	<string>25G342</string>
+40c40
+< 	<string>2650</string>
+---
+> 	<string>2660</string>
+42c42
+< 	<string>17F42</string>
+---
+> 	<string>17F113</string>
+== OpenCore's injector, his: exit 255
+OCAK: [FAIL] Failed to apply patch com.apple.iokit.IOPCIFamily IncreasePciBarSize - Not Found, trying legacy patch
+OCAK: [FAIL] Failed to apply port patch com.apple.iokit.IOUSBHostFamily part 2 - Not Found
+[FAIL] Failed to apply KernelQuirkXhciPortLimit1 - Not Found
+[OK] PlistKext.kext injected - Success (v1.0.0)
+[OK] /Users/runner/work/T14g4-hackintosh/T14g4-hackintosh/EFI/OC/Kexts/Lilu.kext/Contents/MacOS/Lilu injected - Success (v1.7.3)
+[OK] ap/IOSkywalkFamily.kext/Contents/MacOS/IOSkywalkFamily injected - Success (v1.0)
+[OK] ap/IO80211FamilyLegacy.kext/Contents/MacOS/IO80211FamilyLegacy injected - Success (v1200.12.2b1)
+[OK] /Users/runner/work/T14g4-hackintosh/T14g4-hackintosh/EFI/OC/Kexts/AirportItlwm.kext/Contents/MacOS/AirportItlwm injected - Success (v2.0.0)
+== OpenCore's injector, new: exit 255
+OCAK: [FAIL] Failed to apply patch com.apple.iokit.IOPCIFamily IncreasePciBarSize - Not Found, trying legacy patch
+OCAK: [FAIL] Failed to apply port patch com.apple.iokit.IOUSBHostFamily part 2 - Not Found
+[FAIL] Failed to apply KernelQuirkXhciPortLimit1 - Not Found
+[OK] PlistKext.kext injected - Success (v1.0.0)
+[OK] /Users/runner/work/T14g4-hackintosh/T14g4-hackintosh/EFI/OC/Kexts/Lilu.kext/Contents/MacOS/Lilu injected - Success (v1.7.3)
+[OK] ap/IOSkywalkFamily.kext/Contents/MacOS/IOSkywalkFamily injected - Success (v1.0)
+[OK] ap/IO80211FamilyLegacy.kext/Contents/MacOS/IO80211FamilyLegacy injected - Success (v1200.12.2b1)
+[OK] /Users/runner/work/_temp/AirportItlwm.kext/Contents/MacOS/AirportItlwm injected - Success (v2.0.0)
+c44fd676c7ce07ebc21cf05ce7d1a62c7cbd41243280c3838139fe6f5a19a0a7  AirportItlwm.kext/Contents/MacOS/AirportItlwm
