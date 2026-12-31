@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          set -u; git fetch -q --depth 1 origin wifi-sleep:w; R=$RUNNER_TEMP/r; mkdir -p $R/bin T14-Hybrid; cp hyb/hybrid.sh T14-Hybrid/
+          set +e; git fetch -q --depth 1 origin wifi-sleep:w; R=$RUNNER_TEMP/r; mkdir -p $R/bin T14-Hybrid; cp hyb/hybrid.sh T14-Hybrid/
           curl -fsSLo oc.zip https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip; unzip -qo oc.zip 'Utilities/ocvalidate/*' -d ocr; cp ocr/Utilities/ocvalidate/ocvalidate T14-Hybrid/; ditto -c -k --keepParent T14-Hybrid T14-Hybrid.zip; mkdir uz; ditto -x -k T14-Hybrid.zip uz
           M=$R/efi; mkdir -p $M/EFI/OC/Kexts; git show w:EFI/OC/config.plist >$M/EFI/OC/config.plist; mkdir k; git archive w EFI/OC/Kexts/IntelHybridCores.kext | tar x -C $M
           c=$M/EFI/OC/config.plist; i=0; while b=$(/usr/libexec/PlistBuddy -c "Print :Kernel:Add:$i:BundlePath" $c 2>/dev/null); do [ "$b" != IntelHybridCores.kext ] || break; i=$((i+1)); done; plutil -replace Kernel.Add.$i.Enabled -bool true $c; cp $c $R/asli
