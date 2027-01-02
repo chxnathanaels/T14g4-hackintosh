@@ -23,3 +23,15 @@ jobs:
         with: {name: parts, path: "${{ runner.temp }}"}
       - run: KEEP=${{ matrix.what == 'libs' && '1' || '' }} bash v/sys.sh $RUNNER_TEMP/v13
       - run: bash v/check.sh ${{ matrix.what }}
+  hand:
+    needs: check
+    if: always() && needs.check.result != 'skipped' && needs.check.result != 'cancelled'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: parts, path: "${{ runner.temp }}"}
+      - name: hand over, without Apple's own two Wi-Fi kexts
+        run: |
+          set -e; cd $RUNNER_TEMP; tar xf parts.tar; codesign --verify --strict "parts/T14 Ventura.app"; git init -q pub; ditto -c -k --norsrc --keepParent "parts/T14 Ventura.app" pub/T14-Ventura-app.zip; cp -R parts/AirportItlwm-Ventura.kext parts/XeGfxWebKit.kext pub/; echo "checks: ${{ needs.check.result }}, source $GITHUB_SHA" > pub/BUILT; ls -la pub
+          cd pub; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Built $GITHUB_SHA"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/ventura-out
