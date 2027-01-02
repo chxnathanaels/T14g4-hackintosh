@@ -37,5 +37,5 @@ for k in add:
     assert not k['ExecutablePath'] or os.path.isfile(K + k['BundlePath'] + '/' + k['ExecutablePath']), k
 for r, ds, _ in os.walk(K):
     for d in ds:
-        if d.endswith('.kext'): assert os.path.relpath(os.path.join(r, d), K) in have, d
+        if d.endswith('.kext') and d != 'AirPortBrcmNIC.kext': assert os.path.relpath(os.path.join(r, d), K) in have, d   # that one is part of Apple's IO80211FamilyLegacy and for other cards
 print(len(add), 'kexts;', nv['boot-args'])

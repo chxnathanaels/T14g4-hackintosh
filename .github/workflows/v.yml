@@ -7,6 +7,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: {path: "${{ runner.temp }}/done", key: "xlate-${{ hashFiles('v/*.patch') }}"}
       - run: bash v/build.sh
       - uses: actions/upload-artifact@v4
         with: {name: parts, path: "${{ runner.temp }}/parts.tar", retention-days: 1}
