@@ -4,13 +4,17 @@ permissions: {contents: write}
 jobs:
   look:
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - name: machine
-        run: sw_vers; df -h / | tail -1; ls -d /Applications/Xcode*; ls /Library/Developer/CommandLineTools/SDKs; for x in /Applications/Xcode_*.app; do ls $x/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs; done | sort -u
+        with: {fetch-depth: 1}
       - name: Ventura 22H730 from Apple
+        run: bash v/sys.sh $RUNNER_TEMP/v13
+      - name: what is there
+        run: cd $RUNNER_TEMP/v13; find . -name "*.kc" -o -name "kernel*" -maxdepth 6 | head; find . -name "*.metallib" | head -150; ls System/Library/PrivateFrameworks/GPUCompiler.framework/Versions; ls System/Library/Extensions | grep -iE "IOAccel|IOGraph|AGDC|GraphicsDevice|80211|IOAudio|ACPIPlat|Skywalk"; find . -name "*cryptex*" | head; cat $RUNNER_TEMP/ia/list.txt | head -60
+      - name: today's drivers against Ventura
         run: |
-          set -e; cd $RUNNER_TEMP; U=$(python3 $GITHUB_WORKSPACE/v/get13.py 22H730); echo "$U"; curl -fsSL --retry 3 -o ia.pkg "$U"; ls -la ia.pkg; pkgutil --check-signature ia.pkg | head -4
-          xar -tf ia.pkg; xar -xf ia.pkg SharedSupport.dmg; rm ia.pkg; hdiutil attach -readonly -nobrowse -mountpoint $PWD/ss SharedSupport.dmg | tail -1; find ss -type f | head -20; Z=$(ls -S ss/com_apple_MobileAsset_MacSoftwareUpdate/*.zip | head -1); ls -la $Z; unzip -l $Z | awk '{print $1,$4}' | sort -k2 | head -150
-          df -h / | tail -1
+          set +e; cd $RUNNER_TEMP; V=$PWD/v13; git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-031-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/XeGfx-T14.zip > x.zip; ditto -x -k x.zip x; P="x/XeGfx T14.app/Contents/Resources/xe/pkg"; mkdir e; cp -R "$P"/kexts/*.kext e/; sudo chown -R root:wheel e; sudo chmod -R go-w e
+          sudo kmutil create -n aux --volume-root / --allow-missing-kdk --kernel $V/System/Library/Kernels/kernel -B $V/System/Library/KernelCollections/BootKernelExtensions.kc -S $V/System/Library/KernelCollections/SystemKernelExtensions.kc --repository e -A aux.kc -z 2>&1 | cut -c1-400 | head -60
+          G=/Library/GPUBundles; sudo mkdir -p $G; sudo cp -R "$P/NVMTLDriverXe.bundle" "$P/nvmtl-xe" $G/; echo '!*' | sudo tee $G/nvmtl-xe-allow.txt >/dev/null; clang -arch x86_64 -fobjc-arc -O2 -framework Foundation $GITHUB_WORKSPACE/v/tes.m -o tes
+          find $V/System -name "*.metallib" | sort > all.txt; wc -l all.txt; SHOW=QuartzCore CFFIXED_USER_HOME=$(mktemp -d) ./tes $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $(grep -E "QuartzCore|SkyLight|CoreDisplay|CoreImage|RenderBox|VideoToolbox|CoreUI|MetalPerf|SceneKit|VectorKit|HDRProc|AppKit|SpriteKit|CoreRE|MetalFX" all.txt) 2>&1 | cut -c1-330
