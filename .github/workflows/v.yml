@@ -21,7 +21,12 @@ jobs:
         run: |
           set +e; cd $RUNNER_TEMP; V=$PWD/v13; G=/Library/GPUBundles; sudo mkdir -p $G; sudo cp -R pkg/NVMTLDriverXe.bundle pkg/nvmtl-xe $G/; echo '!*' | sudo tee $G/nvmtl-xe-allow.txt >/dev/null; clang -arch x86_64 -fobjc-arc -O2 -framework Foundation $GITHUB_WORKSPACE/v/tes.m -o tes
           t() { SHOW=$2 CFFIXED_USER_HOME=$(mktemp -d) perl -e 'alarm shift; exec @ARGV' $1 ./tes $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $(find $V/System/Library/$3 -name "*.metallib") 2>&1 | cut -c1-330; }
-          for f in Frameworks/QuartzCore.framework PrivateFrameworks/RenderBox.framework Frameworks/SceneKit.framework PrivateFrameworks/CoreRE.framework; do echo "=== $f"; t 600 metallib $f | grep -v "stage must be"; done
+          export DUMP=$RUNNER_TEMP/out; mkdir $DUMP; for f in Frameworks/QuartzCore.framework PrivateFrameworks/RenderBox.framework Frameworks/SceneKit.framework PrivateFrameworks/CoreRE.framework; do echo "=== $f"; t 600 metallib $f | grep -v "stage must be"; done; ls $DUMP | wc -l
+      - name: what the next step needs, readable only to who holds the key
+        run: |
+          cd $RUNNER_TEMP; P=v13/System/Library/Extensions/IOPlatformPluginFamily.kext/Contents/PlugIns/X86PlatformPlugin.kext/Contents/Resources; cp $P/Mac-5F9802EFE386AA28.plist out/ || ls $P | head -50; COPYFILE_DISABLE=1 tar czf o.tgz out; openssl smime -encrypt -aes256 -binary -outform DER -in o.tgz -out o.der $GITHUB_WORKSPACE/v/to-me.pem; ls -la o.tgz o.der
+      - uses: actions/upload-artifact@v4
+        with: {name: o, path: "${{ runner.temp }}/o.der", retention-days: 1}
       - name: what Ventura calls and has
         run: |
           set +e; cd $RUNNER_TEMP/v13; for f in System/Library/PrivateFrameworks/GPUCompiler.framework/Versions/31001/Libraries/libLLVM.dylib System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/PlugIns/*; do ls -la $f; done

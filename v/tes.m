@@ -11,16 +11,9 @@ int main(int c, char **v) { @autoreleasepool {
         for (NSString *n in st) { NSString *ll = air[n]; uint8_t *o = NULL; size_t l = 0; char e[2048] = "";
             if (ll && !tr(ll.UTF8String, [st[n] UTF8String], &o, &l, e, sizeof e) && l) { ok++; continue; }
             no++; NSString *m = [[NSString stringWithFormat:@"%.170s", ll ? e : "no text"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "]; [why addObject:m.length > 90 ? [m substringToIndex:90] : m];
+            const char *dump = getenv("DUMP"); if (dump && ll) [ll writeToFile:[NSString stringWithFormat:@"%s/%@.%@.ll", dump, [n stringByReplacingOccurrencesOfString:@"/" withString:@"_"], st[n]] atomically:NO encoding:NSUTF8StringEncoding error:nil];
             if (show && strstr(v[i], show)) { printf("   %s (%s): %s\n", n.UTF8String, [st[n] UTF8String], m.UTF8String);
-                NSMutableSet *k = [NSMutableSet new]; NSArray *L = [ll componentsSeparatedByString:@"\n"];
-                for (NSString *g in L) if ([g hasPrefix:@"@"] && [g containsString:@"constant %\"struct.metal::sampler\""]) { [k addObject:[g componentsSeparatedByString:@" = "][0]]; printf("      | %.200s\n", g.UTF8String); }
-                NSCharacterSet *id1 = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$-"]; NSMutableIndexSet *said = [NSMutableIndexSet new];
-                for (int round = 0; k.count && round < 5; round++) for (NSUInteger q = 0; q < L.count; q++) { NSString *g = L[q]; if ([g hasPrefix:@"@"]) continue;
-                    for (NSString *w in k.allObjects) { NSRange r = [g rangeOfString:w]; if (r.location == NSNotFound) continue; NSUInteger z = NSMaxRange(r); if (z < g.length && [id1 characterIsMember:[g characterAtIndex:z]]) continue;
-                        NSArray *h = [g componentsSeparatedByString:@" = "]; NSString *lhs = [h[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-                        if (h.count > 1 && [lhs hasPrefix:@"%"] && ([h[1] hasPrefix:@"select"] || [h[1] hasPrefix:@"getelementptr"] || [h[1] hasPrefix:@"load"] || [h[1] hasPrefix:@"phi"])) [k addObject:lhs];
-                        if (![said containsIndex:q]) { [said addIndex:q]; printf("      | %lu %.260s\n", (unsigned long)q, g.UTF8String); } break; } }
-                if (strstr(e, "bool stage")) for (NSString *g in L) if ([g containsString:@"fragment_input"] || [g hasPrefix:@"define"] || [g containsString:@"vertex_output"] || [g containsString:@"i1 %"] ) printf("      | %.400s\n", g.UTF8String); } }
+ } }
         all += ok + no; good += ok; printf("%-60s read %4lu  translated %4d  refused %d\n", strstr(v[i], "/System/") ?: v[i], (unsigned long)f.count, ok, no); fflush(stdout);
     }
     printf("TOTAL %d of %d\n", good, all); for (NSString *m in why) printf("%5lu x %s\n", (unsigned long)[why countForObject:m], m.UTF8String);
