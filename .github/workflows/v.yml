@@ -1,0 +1,16 @@
+name: Ventura for the T14
+on: {push: {branches: [ventura]}}
+permissions: {contents: write}
+jobs:
+  look:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: machine
+        run: sw_vers; df -h / | tail -1; ls -d /Applications/Xcode*; ls /Library/Developer/CommandLineTools/SDKs; for x in /Applications/Xcode_*.app; do ls $x/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs; done | sort -u
+      - name: Ventura 22H730 from Apple
+        run: |
+          set -e; cd $RUNNER_TEMP; U=$(python3 $GITHUB_WORKSPACE/v/get13.py 22H730); echo "$U"; curl -fsSL --retry 3 -o ia.pkg "$U"; ls -la ia.pkg; pkgutil --check-signature ia.pkg | head -4
+          xar -tf ia.pkg; xar -xf ia.pkg SharedSupport.dmg; rm ia.pkg; hdiutil attach -readonly -nobrowse -mountpoint $PWD/ss SharedSupport.dmg | tail -1; find ss -type f | head -20; Z=$(ls -S ss/com_apple_MobileAsset_MacSoftwareUpdate/*.zip | head -1); ls -la $Z; unzip -l $Z | awk '{print $1,$4}' | sort -k2 | head -150
+          df -h / | tail -1
