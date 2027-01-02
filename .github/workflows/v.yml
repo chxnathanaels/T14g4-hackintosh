@@ -21,5 +21,9 @@ jobs:
         run: |
           set +e; cd $RUNNER_TEMP; V=$PWD/v13; G=/Library/GPUBundles; sudo mkdir -p $G; sudo cp -R pkg/NVMTLDriverXe.bundle pkg/nvmtl-xe $G/; echo '!*' | sudo tee $G/nvmtl-xe-allow.txt >/dev/null; clang -arch x86_64 -fobjc-arc -O2 -framework Foundation $GITHUB_WORKSPACE/v/tes.m -o tes
           t() { SHOW=$2 CFFIXED_USER_HOME=$(mktemp -d) perl -e 'alarm shift; exec @ARGV' $1 ./tes $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $(find $V/System/Library/$3 -name "*.metallib") 2>&1 | cut -c1-330; }
-          for f in Frameworks/QuartzCore.framework PrivateFrameworks/SkyLight.framework Frameworks/CoreDisplay.framework Frameworks/VideoToolbox.framework PrivateFrameworks/CoreUI.framework PrivateFrameworks/RenderBox.framework Frameworks/AppKit.framework; do echo "=== $f"; t 300 metallib $f; done
-          for f in Frameworks/CoreImage.framework Frameworks/SceneKit.framework Frameworks/SpriteKit.framework PrivateFrameworks/VectorKit.framework PrivateFrameworks/HDRProcessing.framework Frameworks/MetalFX.framework PrivateFrameworks/CoreRE.framework; do (t 1200 nothing $f > r-$(basename $f).txt) & done; wait; for f in r-*.txt; do echo "=== $f"; cat $f; done
+          for f in Frameworks/QuartzCore.framework PrivateFrameworks/RenderBox.framework Frameworks/SceneKit.framework PrivateFrameworks/CoreRE.framework; do echo "=== $f"; t 600 metallib $f | grep -v "stage must be"; done
+      - name: what Ventura calls and has
+        run: |
+          set +e; cd $RUNNER_TEMP/v13; for f in System/Library/PrivateFrameworks/GPUCompiler.framework/Versions/31001/Libraries/libLLVM.dylib System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/PlugIns/*; do ls -la $f; done
+          nm -gU System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/PlugIns/libGLDPlugin*.dylib | head -20; nm -gU System/Library/PrivateFrameworks/GPUCompiler.framework/Versions/31001/Libraries/libLLVM.dylib | grep -E "_LLVM(ContextCreate|ContextDispose|DisposeModule|WriteBitcodeToMemoryBuffer|GetBufferStart|GetBufferSize|DisposeMemoryBuffer)$"
+          ls -la $RUNNER_TEMP/ia/z/AssetData/payloadv2/image_patches; ls System/Cryptexes System/Library/dyld 2>&1 | head
