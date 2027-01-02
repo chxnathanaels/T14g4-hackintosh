@@ -11,10 +11,15 @@ jobs:
       - name: Ventura 22H730 from Apple
         run: bash v/sys.sh $RUNNER_TEMP/v13
       - name: what is there
-        run: cd $RUNNER_TEMP/v13; find . -name "*.kc" -o -name "kernel*" -maxdepth 6 | head; find . -name "*.metallib" | head -150; ls System/Library/PrivateFrameworks/GPUCompiler.framework/Versions; ls System/Library/Extensions | grep -iE "IOAccel|IOGraph|AGDC|GraphicsDevice|80211|IOAudio|ACPIPlat|Skywalk"; find . -name "*cryptex*" | head; cat $RUNNER_TEMP/ia/list.txt | head -60
-      - name: today's drivers against Ventura
+        run: cd $RUNNER_TEMP/v13; find . -name "*.metallib" | wc -l; ls System/Library/PrivateFrameworks/GPUCompiler.framework/Versions; ls System/Library/Extensions | grep -iE "IOAccel|IOGraph|AGDC|GraphicsDevice|80211|IOAudio|ACPIPlat|Skywalk" | tr '\n' ' '; grep -v "basesystem" $RUNNER_TEMP/ia/list.txt | head -30
+      - name: today's drivers against Ventura, the kernel's own linker
         run: |
-          set +e; cd $RUNNER_TEMP; V=$PWD/v13; git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-031-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/XeGfx-T14.zip > x.zip; ditto -x -k x.zip x; P="x/XeGfx T14.app/Contents/Resources/xe/pkg"; mkdir e; cp -R "$P"/kexts/*.kext e/; sudo chown -R root:wheel e; sudo chmod -R go-w e
-          sudo kmutil create -n aux --volume-root / --allow-missing-kdk --kernel $V/System/Library/Kernels/kernel -B $V/System/Library/KernelCollections/BootKernelExtensions.kc -S $V/System/Library/KernelCollections/SystemKernelExtensions.kc --repository e -A aux.kc -z 2>&1 | cut -c1-400 | head -60
-          G=/Library/GPUBundles; sudo mkdir -p $G; sudo cp -R "$P/NVMTLDriverXe.bundle" "$P/nvmtl-xe" $G/; echo '!*' | sudo tee $G/nvmtl-xe-allow.txt >/dev/null; clang -arch x86_64 -fobjc-arc -O2 -framework Foundation $GITHUB_WORKSPACE/v/tes.m -o tes
-          find $V/System -name "*.metallib" | sort > all.txt; wc -l all.txt; SHOW=QuartzCore CFFIXED_USER_HOME=$(mktemp -d) ./tes $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $(grep -E "QuartzCore|SkyLight|CoreDisplay|CoreImage|RenderBox|VideoToolbox|CoreUI|MetalPerf|SceneKit|VectorKit|HDRProc|AppKit|SpriteKit|CoreRE|MetalFX" all.txt) 2>&1 | cut -c1-330
+          set +e; cd $RUNNER_TEMP; V=$PWD/v13; git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-031-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/XeGfx-T14.zip > x.zip; ditto -x -k x.zip x; mv "x/XeGfx T14.app/Contents/Resources/xe/pkg" pkg; mkdir e; cp -R pkg/kexts/*.kext e/; sudo chown -R root:wheel e; sudo chmod -R go-w e
+          sudo kmutil create -n aux --volume-root / --allow-missing-kdk --kernel $V/System/Library/Kernels/kernel -B $V/System/Library/KernelCollections/BootKernelExtensions.kc -S $V/System/Library/KernelCollections/SystemKernelExtensions.kc --repository e -A aux.kc -z 2>&1 | cut -c1-500 | head -60
+      - name: Ventura's shaders through today's translator
+        timeout-minutes: 35
+        run: |
+          set +e; cd $RUNNER_TEMP; V=$PWD/v13; G=/Library/GPUBundles; sudo mkdir -p $G; sudo cp -R pkg/NVMTLDriverXe.bundle pkg/nvmtl-xe $G/; echo '!*' | sudo tee $G/nvmtl-xe-allow.txt >/dev/null; clang -arch x86_64 -fobjc-arc -O2 -framework Foundation $GITHUB_WORKSPACE/v/tes.m -o tes
+          t() { SHOW=$2 CFFIXED_USER_HOME=$(mktemp -d) perl -e 'alarm shift; exec @ARGV' $1 ./tes $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $(find $V/System/Library/$3 -name "*.metallib") 2>&1 | cut -c1-330; }
+          for f in Frameworks/QuartzCore.framework PrivateFrameworks/SkyLight.framework Frameworks/CoreDisplay.framework Frameworks/VideoToolbox.framework PrivateFrameworks/CoreUI.framework PrivateFrameworks/RenderBox.framework Frameworks/AppKit.framework; do echo "=== $f"; t 300 metallib $f; done
+          for f in Frameworks/CoreImage.framework Frameworks/SceneKit.framework Frameworks/SpriteKit.framework PrivateFrameworks/VectorKit.framework PrivateFrameworks/HDRProcessing.framework Frameworks/MetalFX.framework PrivateFrameworks/CoreRE.framework; do (t 1200 nothing $f > r-$(basename $f).txt) & done; wait; for f in r-*.txt; do echo "=== $f"; cat $f; done
