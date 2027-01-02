@@ -2,30 +2,22 @@ name: Ventura for the T14
 on: {push: {branches: [ventura]}}
 permissions: {contents: write}
 jobs:
-  look:
-    runs-on: macos-15-intel
+  build:
+    runs-on: macos-26-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 1}
-      - name: Ventura 22H730 from Apple
-        run: bash v/sys.sh $RUNNER_TEMP/v13
-      - name: what is there
-        run: cd $RUNNER_TEMP/v13; find . -name "*.metallib" | wc -l; ls System/Library/PrivateFrameworks/GPUCompiler.framework/Versions; ls System/Library/Extensions | grep -iE "IOAccel|IOGraph|AGDC|GraphicsDevice|80211|IOAudio|ACPIPlat|Skywalk" | tr '\n' ' '; grep -v "basesystem" $RUNNER_TEMP/ia/list.txt | head -30
-      - name: today's drivers against Ventura, the kernel's own linker
-        run: |
-          set +e; cd $RUNNER_TEMP; V=$PWD/v13; git -C $GITHUB_WORKSPACE fetch -q --depth 1 origin xegfx-031-out; git -C $GITHUB_WORKSPACE show FETCH_HEAD:send/XeGfx-T14.zip > x.zip; ditto -x -k x.zip x; mv "x/XeGfx T14.app/Contents/Resources/xe/pkg" pkg; mkdir e; cp -R pkg/kexts/*.kext e/; sudo chown -R root:wheel e; sudo chmod -R go-w e
-          sudo kmutil create -n aux --volume-root / --allow-missing-kdk --kernel $V/System/Library/Kernels/kernel -B $V/System/Library/KernelCollections/BootKernelExtensions.kc -S $V/System/Library/KernelCollections/SystemKernelExtensions.kc --repository e -A aux.kc -z 2>&1 | cut -c1-500 | head -60
-      - name: Ventura's shaders through today's translator
-        timeout-minutes: 35
-        run: |
-          set +e; cd $RUNNER_TEMP; V=$PWD/v13; G=/Library/GPUBundles; sudo mkdir -p $G; sudo cp -R pkg/NVMTLDriverXe.bundle pkg/nvmtl-xe $G/; echo '!*' | sudo tee $G/nvmtl-xe-allow.txt >/dev/null; clang -arch x86_64 -fobjc-arc -O2 -framework Foundation $GITHUB_WORKSPACE/v/tes.m -o tes
-          t() { SHOW=$2 CFFIXED_USER_HOME=$(mktemp -d) perl -e 'alarm shift; exec @ARGV' $1 ./tes $G/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe $G/nvmtl-xe/libnvmtl_translate.dylib $(find $V/System/Library/$3 -name "*.metallib") 2>&1 | cut -c1-330; }
-          export DUMP=$RUNNER_TEMP/out; mkdir $DUMP; for f in Frameworks/QuartzCore.framework PrivateFrameworks/RenderBox.framework Frameworks/SceneKit.framework PrivateFrameworks/CoreRE.framework; do echo "=== $f"; t 600 metallib $f | grep -v "stage must be"; done; ls $DUMP | wc -l
-      - name: what the next step needs, readable only to who holds the key
-        run: |
-          cd $RUNNER_TEMP; P=v13/System/Library/Extensions/IOPlatformPluginFamily.kext/Contents/PlugIns/X86PlatformPlugin.kext/Contents/Resources; cp $P/Mac-5F9802EFE386AA28.plist out/ || ls $P | head -50; COPYFILE_DISABLE=1 tar czf o.tgz out; openssl smime -encrypt -aes256 -binary -outform DER -in o.tgz -out o.der $GITHUB_WORKSPACE/v/to-me.pem; ls -la o.tgz o.der
-          git init -q pub; cd pub; cp ../o.der .; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Encrypted test input, temporary"; git push -qf https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY HEAD:refs/heads/ventura-tmp
-      - name: the system libraries of Ventura
-        run: |
-          set +e; cd $RUNNER_TEMP; brew install -q blacktop/tap/ipsw 2>&1 | tail -2; ipsw version; ipsw ota --help | tail -40; ipsw ota extract --help | tail -40; ipsw ota patch --help | tail -40; P=ia/z/AssetData/payloadv2/image_patches/cryptex-system-x86_64; xxd $P | head -3
+      - run: bash v/build.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: parts, path: "${{ runner.temp }}/parts.tar", retention-days: 1}
+  check:
+    needs: build
+    strategy: {fail-fast: false, matrix: {what: [efi, shaders, app, libs]}}
+    runs-on: macos-15-intel
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: parts, path: "${{ runner.temp }}"}
+      - run: KEEP=${{ matrix.what == 'libs' && '1' || '' }} bash v/sys.sh $RUNNER_TEMP/v13
+      - run: bash v/check.sh ${{ matrix.what }}

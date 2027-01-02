@@ -1,0 +1,340 @@
+diff --git a/translator/translator/src/native/mod.rs b/translator/translator/src/native/mod.rs
+index 9784f45..cc278da 100644
+--- a/translator/translator/src/native/mod.rs
++++ b/translator/translator/src/native/mod.rs
+@@ -27,6 +27,7 @@ pub(crate) fn inline_all_internal_calls_for_retry(san_ll: &str) -> Option<String
+     out
+ }
+ mod inline_sampler;
++mod sampler_object;
+ mod sampler_table;
+ pub(crate) mod ir;
+ mod lex;
+@@ -60,7 +61,8 @@ use crate::spirv_module::Operand;
+ pub(crate) fn lower_air_text(san_ll: &str) -> std::borrow::Cow<'_, str> {
+     // first: older toolchains write a constexpr sampler as an integer in the call, which reflection and the sampler pass
+     // only know in the metadata form
+-    let san_ll = sampler_table::lower_global_sampler_tables(san_ll);
++    let picked = sampler_object::lower_picked_sampler_objects(san_ll);
++    let san_ll = sampler_table::lower_global_sampler_tables(&picked);
+     match inline_sampler::lower_inline_sampler_constants(&san_ll) {
+         std::borrow::Cow::Borrowed(borrowed) => {
+             std::borrow::Cow::Owned(lower_air_text_rest(borrowed).into_owned())
+@@ -126,6 +128,10 @@ fn lower_air_text_rest_inner(san_ll: &str) -> std::borrow::Cow<'_, str> {
+ }
+ 
+ pub(crate) fn lower_air_text_owned(san_ll: String) -> String {
++    let san_ll = match sampler_object::lower_picked_sampler_objects(&san_ll) {
++        std::borrow::Cow::Borrowed(_) => san_ll,
++        std::borrow::Cow::Owned(lowered) => lowered,
++    };
+     let san_ll = match sampler_table::lower_global_sampler_tables(&san_ll) {
+         std::borrow::Cow::Borrowed(_) => san_ll,
+         std::borrow::Cow::Owned(lowered) => lowered,
+diff --git a/translator/translator/src/native/sampler_object.rs b/translator/translator/src/native/sampler_object.rs
+new file mode 100644
+index 0000000..452bd27
+--- /dev/null
++++ b/translator/translator/src/native/sampler_object.rs
+@@ -0,0 +1,165 @@
++//! A static sampler behind a pointer that is picked at run time.
++//!
++//! The Metal compiler of macOS 13 (31001) keeps a constexpr sampler that a function takes by reference as an object in
++//! memory, and reads the sampler out of whichever object was picked:
++//!
++//! ```llvm
++//! @unused = internal unnamed_addr constant %"struct.metal::sampler" { ptr addrspace(2) @__air_sampler_state }
++//! %p = select i1 %c, ptr @unused, ptr %local
++//! %g = getelementptr inbounds %"struct.metal::sampler", ptr %p, i64 0, i32 0
++//! %s = load ptr addrspace(2), ptr %g
++//! ```
++//!
++//! The emitter has no initializer for such an object and refused the module ("unsupported global initializer"): three of
++//! QuartzCore's fragment shaders, without which WindowServer ends, and SceneKit's two deferred shadows. Later compilers pick
++//! between the samplers themselves, and that is what this writes: the other object is read before the pick, which is a load
++//! of a local variable and has no side effect, and the static one is named directly.
++//!
++//! Only that shape is taken. An object used in any other way leaves the module as it was, and refused.
++
++use std::borrow::Cow;
++
++const TYPE: &str = "%\"struct.metal::sampler\"";
++
++fn token(c: char) -> bool {
++    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-')
++}
++
++/// Does `line` name `name` as a whole token?
++fn names(line: &str, name: &str) -> bool {
++    line.match_indices(name).any(|(at, _)| !line[at + name.len()..].chars().next().is_some_and(token))
++}
++
++/// `%r = select i1 %c, ptr A, ptr B` as (r, c, A, B)
++fn parse_select(line: &str) -> Option<(&str, &str, &str, &str)> {
++    let (r, rest) = line.trim().split_once(" = select i1 ")?;
++    let mut parts = rest.split(", ");
++    let (c, a, b) = (parts.next()?, parts.next()?.strip_prefix("ptr ")?, parts.next()?.strip_prefix("ptr ")?);
++    let plain = |v: &str| (v.starts_with('%') || v.starts_with('@')) && !v.contains(' ');
++    (parts.next().is_none() && plain(a) && plain(b)).then_some((r, c, a, b))
++}
++
++pub(crate) fn lower_picked_sampler_objects(ll: &str) -> Cow<'_, str> {
++    if !ll.contains(" constant %\"struct.metal::sampler\" {") {
++        return Cow::Borrowed(ll);
++    }
++    let lines: Vec<&str> = ll.lines().collect();
++    // the objects, and the static sampler in each
++    let objects: Vec<(&str, &str)> = lines.iter().filter_map(|l| {
++        let name = l.strip_prefix('@').and_then(|_| l.split_once(" = "))?.0;
++        let state = l.split_once(" constant %\"struct.metal::sampler\" { ptr addrspace(2) ")?.1.split([' ', '}', ',']).next()?;
++        state.starts_with('@').then_some((name, state))
++    }).collect();
++    let state = |v: &str| objects.iter().find(|(n, _)| *n == v).map(|(_, s)| *s);
++    let mut drop = vec![false; lines.len()];
++    let mut put: Vec<Option<String>> = vec![None; lines.len()];
++    let mut start = 0;
++    // register names are only unique within a function
++    for at in 0..lines.len() {
++        if lines[at].starts_with("define ") {
++            start = at;
++        }
++        let Some((r, c, a, b)) = parse_select(lines[at]) else { continue };
++        if state(a).is_none() && state(b).is_none() {
++            continue;
++        }
++        let end = (at..lines.len()).find(|i| lines[*i] == "}").unwrap_or(lines.len());
++        let mut fields: Vec<&str> = vec![r];
++        let gep = format!(" = getelementptr inbounds {TYPE}, ptr {r}, i64 0, i32 0");
++        for i in start..end {
++            if i == at || !names(lines[i], r) {
++                continue;
++            }
++            match lines[i].trim().strip_suffix(gep.as_str()) {
++                Some(f) => {
++                    fields.push(f);
++                    drop[i] = true;
++                }
++                None if lines[i].contains(" = load ptr addrspace(2), ptr ") => {}
++                None => return Cow::Borrowed(ll),
++            }
++        }
++        for field in &fields {
++            for i in start..end {
++                if i == at || drop[i] || !names(lines[i], field) {
++                    continue;
++                }
++                let read = lines[i].trim().split_once(" = load ptr addrspace(2), ptr ")
++                    .filter(|(_, rest)| rest.split([',', ' ']).next() == Some(field));
++                let Some((s, _)) = read else { return Cow::Borrowed(ll) };
++                let base = s.trim_start_matches('%');
++                let mut text = String::new();
++                let mut side = |v: &str, k: &str| match state(v) {
++                    Some(state) => state.to_string(),
++                    None => {
++                        text.push_str(&format!("  %so.{base}.{k} = load ptr addrspace(2), ptr {v}, align 8\n"));
++                        format!("%so.{base}.{k}")
++                    }
++                };
++                let (x, y) = (side(a, "a"), side(b, "b"));
++                text.push_str(&format!("  {s} = select i1 {c}, ptr addrspace(2) {x}, ptr addrspace(2) {y}"));
++                put[i] = Some(text);
++            }
++        }
++        drop[at] = true;
++    }
++    let mut out = String::with_capacity(ll.len() + 256);
++    for (i, line) in lines.iter().enumerate() {
++        if objects.iter().any(|(n, _)| line.starts_with(n) && line[n.len()..].starts_with(" = ")) || drop[i] {
++            continue;
++        }
++        out.push_str(put[i].as_deref().unwrap_or(line));
++        out.push('\n');
++    }
++    // an object that is still read some other way keeps the refusal
++    if objects.iter().any(|(n, _)| out.lines().any(|l| names(l, n))) {
++        return Cow::Borrowed(ll);
++    }
++    Cow::Owned(out)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const HEAD: &str = "%\"struct.metal::sampler\" = type { ptr addrspace(2) }\n\
++        @st = internal addrspace(2) constant i64 7, align 8\n@st.2 = internal addrspace(2) constant i64 9, align 8\n\
++        @one = internal unnamed_addr constant %\"struct.metal::sampler\" { ptr addrspace(2) @st }, align 8\n\
++        @two = internal unnamed_addr constant %\"struct.metal::sampler\" { ptr addrspace(2) @st.2 }, align 8\n";
++
++    fn body(pick: &str, more: &str) -> String {
++        format!("{HEAD}define void @f(i1 %c) {{\n  %l = alloca ptr addrspace(2), align 8\n  {pick}\n  \
++            %g = getelementptr inbounds %\"struct.metal::sampler\", ptr %p, i64 0, i32 0\n  %s = load ptr addrspace(2), ptr %g, align 8\n{more}  ret void\n}}\n")
++    }
++
++    #[test]
++    fn a_static_or_a_local_sampler() {
++        let ll = body("%p = select i1 %c, ptr @one, ptr %l", "").replace("@two = internal unnamed_addr constant", "; ");
++        let ll = ll.lines().filter(|l| !l.starts_with("; ")).collect::<Vec<_>>().join("\n") + "\n";
++        let out = lower_picked_sampler_objects(&ll);
++        assert!(out.contains("  %so.s.b = load ptr addrspace(2), ptr %l, align 8\n  %s = select i1 %c, ptr addrspace(2) @st, ptr addrspace(2) %so.s.b\n"), "{out}");
++        assert!(!out.contains("@one") && !out.contains("%p"), "{out}");
++    }
++
++    #[test]
++    fn two_static_samplers() {
++        let ll = body("%p = select i1 %c, ptr @one, ptr @two", "");
++        let out = lower_picked_sampler_objects(&ll);
++        assert!(out.contains("  %s = select i1 %c, ptr addrspace(2) @st, ptr addrspace(2) @st.2\n"), "{out}");
++        assert!(!out.contains("@one") && !out.contains("@two"), "{out}");
++    }
++
++    #[test]
++    fn any_other_use_leaves_the_module_alone() {
++        for more in ["  call void @h(ptr %p)\n", "  call void @h(ptr %g)\n", "  store ptr addrspace(2) null, ptr %g\n", "  call void @h(ptr @one)\n"] {
++            let ll = body("%p = select i1 %c, ptr @one, ptr @two", more);
++            assert!(matches!(lower_picked_sampler_objects(&ll), Cow::Borrowed(_)), "{more}");
++        }
++        assert!(matches!(lower_picked_sampler_objects("define void @f() {\n  ret void\n}\n"), Cow::Borrowed(_)));
++    }
++
++    #[test]
++    fn a_longer_name_is_another_name() {
++        assert!(names("x = load ptr %p, align 8", "%p") && !names("x = load ptr %p2", "%p") && !names("ptr @one.3", "@one"));
++    }
++}
+diff --git a/translator/translator/src/passes/resources/collapse.rs b/translator/translator/src/passes/resources/collapse.rs
+index 6d516d1..7c54b99 100644
+--- a/translator/translator/src/passes/resources/collapse.rs
++++ b/translator/translator/src/passes/resources/collapse.rs
+@@ -33,8 +33,8 @@ pub(in crate::passes) fn apply_bindings(
+                 ));
+                 splices.push((pid, lid));
+             }
+-            ParamBinding::LoadVarBoolFromUint { var, bool_ty } => {
+-                let uint_ty = ctx.ty_uint();
++            ParamBinding::LoadVarBoolFromUint { var, bool_ty, lanes } => {
++                let uint_ty = if lanes == 1 { ctx.ty_uint() } else { ctx.ty_vec_uint(lanes) };
+                 let lid = ctx.module.fresh_id();
+                 loads.push(Instruction::new(
+                     Op::Load,
+@@ -44,6 +44,7 @@ pub(in crate::passes) fn apply_bindings(
+                 ));
+                 let converted = ctx.module.fresh_id();
+                 let zero = ctx.const_uint(0);
++                let zero = if lanes == 1 { zero } else { ctx.const_composite(uint_ty, vec![zero; lanes as usize]) };
+                 loads.push(Instruction::new(
+                     Op::INotEqual,
+                     Some(bool_ty),
+diff --git a/translator/translator/src/passes/stage_input/air_layout.rs b/translator/translator/src/passes/stage_input/air_layout.rs
+index 7fa113c..971822c 100644
+--- a/translator/translator/src/passes/stage_input/air_layout.rs
++++ b/translator/translator/src/passes/stage_input/air_layout.rs
+@@ -263,6 +263,19 @@ pub(in crate::passes) fn is_scalar_bool(defs: &HashMap<Word, Instruction>, ty: W
+         .is_some_and(|def| def.class.opcode == Op::TypeBool)
+ }
+ 
++/// `bool` is one lane, `boolN` is N; anything else is none.
++pub(in crate::passes) fn bool_lanes(defs: &HashMap<Word, Instruction>, ty: Word) -> Option<u32> {
++    let def = defs.get(&ty)?;
++    match def.class.opcode {
++        Op::TypeBool => Some(1),
++        Op::TypeVector => match (def.operands.first()?, def.operands.get(1)?) {
++            (Operand::IdRef(lane), Operand::LiteralBit32(n)) if is_scalar_bool(defs, *lane) => Some(*n),
++            _ => None,
++        },
++        _ => None,
++    }
++}
++
+ pub(in crate::passes) use crate::spirv_module::type_float_width;
+ 
+ pub(in crate::passes) use crate::spirv_module::type_int_width;
+diff --git a/translator/translator/src/passes/stage_input/mod.rs b/translator/translator/src/passes/stage_input/mod.rs
+index 56febd5..fe6de51 100644
+--- a/translator/translator/src/passes/stage_input/mod.rs
++++ b/translator/translator/src/passes/stage_input/mod.rs
+@@ -127,7 +127,7 @@ pub(in crate::passes) enum ParamBinding {
+         attribute: StageInAttribute,
+         layout: StageInLayout,
+     },
+-    LoadVarBoolFromUint { var: Word, bool_ty: Word },
++    LoadVarBoolFromUint { var: Word, bool_ty: Word, lanes: u32 },
+     LoadVarBoolToInt {
+         var: Word,
+         bool_ty: Word,
+@@ -1396,8 +1396,9 @@ pub(super) fn build_stage_input(
+             ctx.interface.push(var);
+             bindings.push((*pid, ParamBinding::Value { val: var }));
+         } else if role_is("varying") {
+-            if matches!(stage, Stage::Fragment) && is_scalar_bool(&defs, *pty) {
+-                let uint_ty = ctx.ty_uint();
++            if let (Stage::Fragment, Some(lanes)) = (stage, bool_lanes(&defs, *pty)) {
++                // a vector goes lane by lane as well (RenderBox's stroke_caps, a flat bool2, on macOS 13)
++                let uint_ty = if lanes == 1 { ctx.ty_uint() } else { ctx.ty_vec_uint(lanes) };
+                 let pptr = ctx.ty_ptr(StorageClass::Input, uint_ty);
+                 let var = ctx.module.fresh_id();
+                 ctx.new_globals.push(Instruction::new(
+@@ -1411,7 +1412,7 @@ pub(super) fn build_stage_input(
+                 ctx.interface.push(var);
+                 bindings.push((
+                     *pid,
+-                    ParamBinding::LoadVarBoolFromUint { var, bool_ty: *pty },
++                    ParamBinding::LoadVarBoolFromUint { var, bool_ty: *pty, lanes },
+                 ));
+             } else if matches!(stage, Stage::Fragment) && type_contains_bool(&defs, *pty) {
+                 return Err(format!(
+diff --git a/translator/translator/src/passes/stage_output/mod.rs b/translator/translator/src/passes/stage_output/mod.rs
+index bc2fe99..d6d3f80 100644
+--- a/translator/translator/src/passes/stage_output/mod.rs
++++ b/translator/translator/src/passes/stage_output/mod.rs
+@@ -46,9 +46,20 @@ fn fragment_output_type(
+     ty
+ }
+ 
++/// `bool` is one lane, `boolN` is N; anything else is none.
++fn bool_lanes_live(ctx: &Ctx, ty: Word) -> Option<u32> {
++    let definition = type_def_of(ctx, ty)?;
++    match (definition.class.opcode, definition.operands.as_slice()) {
++        (Op::TypeBool, _) => Some(1),
++        (Op::TypeVector, [Operand::IdRef(lane), Operand::LiteralBit32(n)])
++            if type_def_of(ctx, *lane).is_some_and(|lane| lane.class.opcode == Op::TypeBool) => Some(*n),
++        _ => None,
++    }
++}
++
+ fn user_location_output_type(ctx: &mut Ctx, ty: Word) -> Word {
+-    if type_def_of(ctx, ty).is_some_and(|definition| definition.class.opcode == Op::TypeBool) {
+-        ctx.ty_uint()
++    if let Some(lanes) = bool_lanes_live(ctx, ty) {
++        if lanes == 1 { ctx.ty_uint() } else { ctx.ty_vec_uint(lanes) }
+     } else if let Some((bits, lanes)) = float_component_shape_live(ctx, ty) {
+         if bits >= 32 {
+             ty
+@@ -122,19 +133,20 @@ fn bitcast_for_store(
+     if src_ty == dst_ty {
+         return value;
+     }
+-    if type_def_of(ctx, src_ty).is_some_and(|ty| ty.class.opcode == Op::TypeBool)
+-        && int_component_shape_live(ctx, dst_ty) == Some((32, false))
++    if let Some(lanes) = bool_lanes_live(ctx, src_ty)
++        .filter(|lanes| int_component_shape_live(ctx, dst_ty) == Some((32, false)) && (*lanes == 1 || ctx.ty_vec_uint(*lanes) == dst_ty))
+     {
+         let selected = ctx.module.fresh_id();
++        let (mut one, mut zero) = (ctx.const_uint(1), ctx.const_uint(0));
++        if lanes > 1 {
++            one = ctx.const_composite(dst_ty, vec![one; lanes as usize]);
++            zero = ctx.const_composite(dst_ty, vec![zero; lanes as usize]);
++        }
+         stores.push(Instruction::new(
+             Op::Select,
+             Some(dst_ty),
+             Some(selected),
+-            vec![
+-                Operand::IdRef(value),
+-                Operand::IdRef(ctx.const_uint(1)),
+-                Operand::IdRef(ctx.const_uint(0)),
+-            ],
++            vec![Operand::IdRef(value), Operand::IdRef(one), Operand::IdRef(zero)],
+         ));
+         return selected;
+     }
